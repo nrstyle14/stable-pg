@@ -1,0 +1,130 @@
+# StablePG
+
+스테이블코인으로 결제를 받고 가맹점에 정산해 주는 PG 시스템입니다. 결제 승인·취소·환불, 복식부기 원장, 일 정산, 내부 원장과 온체인 내역을 맞추는 3자 대사, 운영자용 백오피스를 단일 Spring Boot 애플리케이션으로 구현합니다.
+
+블록체인은 카드사나 매입사 자리에 놓인 외부 원천으로 다루며, 도메인 용어는 승인, 매입, 정산, 대사를 그대로 사용합니다.
+
+> **현재 상태: 설계 완료, 구현 진행 중.** 아래 진행 상황 표가 실제 구현 범위입니다. 표에 완료로 표시되지 않은 기능은 아직 코드에 없습니다.
+
+## 먼저 볼 문서
+
+이 저장소는 코드보다 설계 문서를 먼저 읽도록 구성했습니다.
+
+| 문서 | 내용 | 읽는 시간 |
+| --- | --- | --- |
+| [요구사항 정의서](docs/01-requirements.md) | 기능 요구사항 76건과 비기능 요구사항 20건, 인수 기준 8건 | 10분 |
+| [설계 문서](docs/02-design.md) | 원장 분개 규칙, API 명세, 이벤트 설계, 체인 연동, 배치 Job, 동시성 설계 | 20분 |
+| [DB 설계](docs/03-database.md) | 23개 테이블의 ERD와 DDL, 관계 정의, 인덱스 설계 근거 | 15분 |
+| [QA 문서](docs/04-qa.md) | 요구사항에 연결된 테스트 케이스 118건과 인수 테스트 | 10분 |
+| [개발 진행 방식](docs/process/work-packages.md) | 작업 단위 25개와 단위별 완료 조건 | 5분 |
+
+## 아키텍처
+
+```mermaid
+flowchart LR
+    merchant[가맹점 시스템]
+    admin[백오피스 React]
+
+    subgraph app[StablePG - Spring Boot 단일 배포]
+        payment[결제·환불 API]
+        ledger[원장]
+        event[이벤트<br/>Outbox·컨슈머·DLQ]
+        chain[체인 연동<br/>스캐너·수집·출금]
+        adminapi[백오피스 API]
+        batch[배치<br/>정산·대사·집계·만료]
+    end
+
+    mysql[(MySQL)]
+    kafka[[Kafka]]
+    giwa[GIWA Sepolia]
+
+    merchant -->|REST, 웹훅| payment
+    admin --> adminapi
+    chain --> giwa
+    app --> mysql
+    event --> kafka
+```
+
+## 결제 한 건의 흐름
+
+```mermaid
+sequenceDiagram
+    participant M as 가맹점
+    participant P as 결제 API
+    participant C as 체인 스캐너
+    participant K as Kafka
+    participant L as 원장
+    participant B as 배치
+
+    M->>P: 결제 생성 (멱등키)
+    P-->>M: 입금 주소, 만료 시각
+    Note over C: 구매자가 입금 주소로 토큰 전송
+    C->>K: 입금 감지, 컨펌 충족 시 확정
+    K->>P: 결제 승인
+    P->>L: 승인 분개 (같은 트랜잭션)
+    P-->>M: 승인 웹훅
+    Note over C: EIP-7702 위임으로 수탁 지갑에 수집
+    B->>L: 일 정산 확정, 지급
+    B->>L: 원장·온체인·지급 내역 3자 대사
+```
+
+## 설계에서 다룬 문제
+
+| 문제 | 설계 | 문서 |
+| --- | --- | --- |
+| 같은 요청이 여러 번 들어온다 | 멱등키와 유일 제약으로 생성 요청을 한 번만 반영 | [설계 10장](docs/02-design.md) |
+| 같은 결제에 환불이 동시에 들어온다 | 조건부 갱신 한 문장으로 환불 한도를 예약 | [설계 10장](docs/02-design.md) |
+| 상태는 바뀌었는데 이벤트가 유실된다 | 상태 변경, 분개, Outbox 기록을 한 트랜잭션으로 처리 | [설계 7장](docs/02-design.md) |
+| 이벤트가 중복으로 도착한다 | 컨슈머별 처리 완료 기록으로 한 번만 반영 | [설계 7장](docs/02-design.md) |
+| 이벤트로 잡히지 않는 입금이 있다 | 입금 주소 잔액을 원장과 대조하는 잔액 기준 대사 | [설계 9.5](docs/02-design.md) |
+| 체인이 재구성되어 입금이 사라진다 | 블록 해시 비교로 감지하고 역분개로 복구 | [설계 8.2](docs/02-design.md) |
+| 입금 주소마다 가스비를 넣어야 한다 | EIP-7702 위임과 릴레이어로 가스 없이 수집 | [설계 8.4](docs/02-design.md) |
+| 출금이 두 번 나간다 | 서명한 트랜잭션을 먼저 저장하고 같은 nonce로 재전송 | [설계 8.5](docs/02-design.md) |
+| 배치가 중간에 죽는다 | 기준일 단위 Job 인스턴스와 유일 제약 기반 재시작 | [설계 9장](docs/02-design.md) |
+| 정산 금액이 맞는지 확인할 수 없다 | 모든 자금 이동을 복식부기 분개로 기록하고 정산 금액을 원장과 대조 | [설계 5장](docs/02-design.md) |
+
+## 진행 상황
+
+| 단계 | 범위 | 상태 |
+| --- | --- | --- |
+| 설계 | 요구사항, 설계, DB 설계, QA 문서 | 완료 |
+| 1단계 | 결제, 원장, 체인 연동, 이벤트, 정산·대사 배치 | 예정 |
+| 2단계 | 백오피스, 환불 승인 통제, 웹훅, 집계, 성능 측정, 장애 재현 | 예정 |
+| 3단계 | DLQ 화면, 대시보드, 출금 재전송, Kubernetes | 예정 |
+
+작업 단위별 진행 상황은 [docs/process/progress.md](docs/process/progress.md)에 기록합니다.
+
+## 기술 스택
+
+| 구분 | 사용 기술 |
+| --- | --- |
+| 서버 | Kotlin, JDK 21, Spring Boot 3, Spring Batch 5, Spring Data JPA |
+| 저장소·메시징 | MySQL 8, Apache Kafka |
+| 체인 | GIWA Sepolia (체인 ID 91342), EIP-7702, Solidity |
+| 백오피스 | React, TypeScript |
+| 테스트 | JUnit 5, Testcontainers, 로컬 EVM 노드 |
+| 실행 | Docker Compose |
+
+## 실행 방법
+
+구현이 진행되면 이 절에 실행 방법을 적습니다.
+
+## 저장소 구조
+
+```
+stable-pg/
+  README.md          이 문서
+  docs/              설계 문서 (먼저 볼 문서)
+  server/            Kotlin, Spring Boot 서버
+  contracts/         수집 컨트랙트
+  admin-web/         React 백오피스
+  deploy/            Docker Compose, Kubernetes
+```
+
+## 개발 방식
+
+설계 문서를 먼저 작성하고, 작업 단위와 완료 조건을 정한 지시서에 따라 코딩 에이전트(Claude Code)로 구현합니다. 작업 단위마다 QA 문서의 테스트 케이스를 자동 테스트로 작성해 통과해야 다음 단위로 넘어갑니다. 에이전트에게 준 규칙은 [CLAUDE.md](CLAUDE.md)에, 작업 단위는 [docs/process/work-packages.md](docs/process/work-packages.md)에 있습니다.
+
+## 범위에서 제외한 것
+
+메인넷과 실제 자금, 가맹점 가입 심사와 KYC/AML, 법정화폐 환전, 구매자용 지갑 앱, 운영 수준의 키 관리(HSM, MPC)는 다루지 않습니다.
