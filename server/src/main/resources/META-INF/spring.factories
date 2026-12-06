@@ -1,0 +1,4 @@
+org.springframework.boot.env.EnvironmentPostProcessor=\
+io.stablepg.common.config.SettingsEnvironmentPostProcessor
+org.springframework.boot.diagnostics.FailureAnalyzer=\
+io.stablepg.common.config.MissingSettingsFailureAnalyzer

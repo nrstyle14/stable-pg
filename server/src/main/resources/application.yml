@@ -1,0 +1,64 @@
+# 값은 모두 환경 변수(개발지시서 3장)에서 온다. 기본값은 Settings.kt 한 곳에서 채운다.
+spring:
+  application:
+    name: stablepg
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  jackson:
+    time-zone: UTC
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  pattern:
+    level: "%5p [%X{traceId:-}]"
+
+stablepg:
+  chain:
+    id: ${CHAIN_ID}
+    rpc-url: ${CHAIN_RPC_URL}
+    rpc-url-fallback: ${CHAIN_RPC_URL_FALLBACK}
+    confirmations: ${CONFIRMATIONS}
+    scan-batch-blocks: ${SCAN_BATCH_BLOCKS}
+  token:
+    address: ${TOKEN_ADDRESS}
+    decimals: ${TOKEN_DECIMALS}
+  deposit:
+    xpub: ${DEPOSIT_XPUB}
+  vault:
+    address: ${VAULT_ADDRESS}
+  sweep:
+    delegate-address: ${SWEEP_DELEGATE_ADDRESS}
+  payment:
+    expire-minutes: ${PAYMENT_EXPIRE_MINUTES}
+  refund-approval:
+    amount: ${REFUND_APPROVAL_AMOUNT}
+    count: ${REFUND_APPROVAL_COUNT}
+    window-minutes: ${REFUND_APPROVAL_WINDOW_MINUTES}
+  signing:
+    secret-kek: ${SIGNING_SECRET_KEK}
+  admin:
+    jwt-secret: ${ADMIN_JWT_SECRET}
+  db:
+    url: ${DB_URL}
+    user: ${DB_USER}
+    password: ${DB_PASSWORD}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}

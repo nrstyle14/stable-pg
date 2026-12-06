@@ -88,7 +88,7 @@ sequenceDiagram
 | 단계 | 범위 | 상태 |
 | --- | --- | --- |
 | 설계 | 요구사항, 설계, DB 설계, QA 문서 | 완료 |
-| 1단계 | 결제, 원장, 체인 연동, 이벤트, 정산·대사 배치 | 예정 |
+| 1단계 | 결제, 원장, 체인 연동, 이벤트, 정산·대사 배치 | 진행 중 |
 | 2단계 | 백오피스, 환불 승인 통제, 웹훅, 집계, 성능 측정, 장애 재현 | 예정 |
 | 3단계 | DLQ 화면, 대시보드, 출금 재전송, Kubernetes | 예정 |
 
@@ -107,7 +107,22 @@ sequenceDiagram
 
 ## 실행 방법
 
-구현이 진행되면 이 절에 실행 방법을 적습니다.
+Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식)만 기동합니다.
+
+1. 루트에서 `.env.example`을 `.env`로 복사하고 값을 채웁니다. 기본값이 없는 설정이 비어 있으면 애플리케이션이 빠진 이름을 알리고 기동하지 않습니다. DB와 Kafka 접속 정보는 비워 두면 compose 값을 씁니다.
+2. 전체 구성을 기동합니다.
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
+   ```
+
+3. 상태를 확인합니다. 모든 응답의 `X-Trace-Id` 헤더에 추적 ID가 붙습니다.
+
+   ```bash
+   curl -i http://localhost:8080/actuator/health
+   ```
+
+테스트는 `server/`에서 `./gradlew test`로 실행합니다. 통합 테스트는 Testcontainers로 MySQL을 띄우므로 Docker가 실행 중이어야 합니다.
 
 ## 저장소 구조
 
