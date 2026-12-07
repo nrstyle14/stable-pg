@@ -3,6 +3,8 @@ package io.stablepg.support
 import io.stablepg.common.config.Settings
 import org.springframework.boot.test.context.SpringBootTest
 import org.testcontainers.containers.MySQLContainer
+import java.security.SecureRandom
+import java.util.Base64
 
 /**
  * 통합 테스트 기반. Testcontainers의 MySQL을 한 번 띄워 모든 통합 테스트가 같이 쓴다.
@@ -18,6 +20,8 @@ abstract class IntegrationTestSupport {
 
         init {
             Settings.REQUIRED.forEach { System.setProperty(it, "placeholder-not-a-real-value") }
+            // 서명 비밀키 암호화 키는 형식을 검사하므로 실행마다 무작위 32바이트를 만든다. 실제 키가 아니다.
+            System.setProperty("SIGNING_SECRET_KEK", Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)))
             System.setProperty("DEPOSIT_XPUB", "xpub-placeholder")
             System.setProperty("TOKEN_DECIMALS", "6")
             System.setProperty("REFUND_APPROVAL_AMOUNT", "1000000000")

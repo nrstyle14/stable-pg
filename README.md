@@ -107,9 +107,9 @@ sequenceDiagram
 
 ## 실행 방법
 
-Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식)만 기동합니다.
+Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식)과 가맹점 API 인증 필터만 동작하며, 가맹점 API 엔드포인트는 아직 없습니다.
 
-1. 루트에서 `.env.example`을 `.env`로 복사하고 값을 채웁니다. 기본값이 없는 설정이 비어 있으면 애플리케이션이 빠진 이름을 알리고 기동하지 않습니다. DB와 Kafka 접속 정보는 비워 두면 compose 값을 씁니다.
+1. 루트에서 `.env.example`을 `.env`로 복사하고 값을 채웁니다. 기본값이 없는 설정이 비어 있으면 애플리케이션이 빠진 이름을 알리고 기동하지 않습니다. DB와 Kafka 접속 정보는 비워 두면 compose 값을 씁니다. `SIGNING_SECRET_KEK`는 32바이트 키를 Base64로 적은 값이어야 합니다(예: `openssl rand -base64 32`).
 2. 전체 구성을 기동합니다.
 
    ```bash
@@ -121,6 +121,14 @@ Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 
    ```bash
    curl -i http://localhost:8080/actuator/health
    ```
+
+4. 로컬 개발용 가맹점을 만듭니다. API 키와 서명 비밀키는 실행할 때 새로 만들어 화면에 한 번만 출력합니다.
+
+   ```bash
+   deploy/seed-merchant.sh <정산 지갑 주소> "로컬 가맹점" 100
+   ```
+
+   가맹점 API는 `X-Api-Key`, `X-Timestamp`(Unix 초), `X-Signature`(HMAC-SHA256(timestamp + method + path + body)의 소문자 16진수, path에는 쿼리 문자열 포함) 헤더로 인증합니다.
 
 테스트는 `server/`에서 `./gradlew test`로 실행합니다. 통합 테스트는 Testcontainers로 MySQL을 띄우므로 Docker가 실행 중이어야 합니다.
 

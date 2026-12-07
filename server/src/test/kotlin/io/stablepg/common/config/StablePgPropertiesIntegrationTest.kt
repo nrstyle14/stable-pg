@@ -32,7 +32,9 @@ class StablePgPropertiesIntegrationTest : IntegrationTestSupport() {
 
     @Test
     fun `설정 객체를 문자열로 바꿔도 비밀값이 드러나지 않는다`() {
-        assertThat(properties.toString()).doesNotContain("placeholder-not-a-real-value")
-        assertThat(properties.signing.secretKek.reveal()).isEqualTo("placeholder-not-a-real-value")
+        val kek = System.getProperty("SIGNING_SECRET_KEK")
+        assertThat(properties.toString()).doesNotContain("placeholder-not-a-real-value").doesNotContain(kek)
+        assertThat(properties.signing.secretKek.reveal()).isEqualTo(kek)
+        assertThat(properties.admin.jwtSecret.reveal()).isEqualTo("placeholder-not-a-real-value")
     }
 }
