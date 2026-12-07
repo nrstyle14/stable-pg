@@ -98,6 +98,24 @@ class ApiSignatureIntegrationTest : IntegrationTestSupport() {
     }
 
     @Test
+    fun `TC-PAY-18 시각에 숫자 외 문자가 있으면 서명이 맞아도 401 INVALID_SIGNATURE`() {
+        val now = Instant.now().epochSecond
+
+        assertRejected(send(HttpMethod.POST, PATH, "{}", timestamp = "+$now"))
+        assertRejected(send(HttpMethod.POST, PATH, "{}", timestamp = "0$now POST"))
+    }
+
+    @Test
+    fun `TC-PAY-18 인증된 요청이라도 본문이 1MiB를 넘으면 400 INVALID_REQUEST`() {
+        val body = "\"" + "a".repeat(ApiSignatureFilter.MAX_BODY_BYTES) + "\""
+
+        val response = send(HttpMethod.POST, PATH, body)
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        assertThat(response.body).contains("INVALID_REQUEST")
+    }
+
+    @Test
     fun `TC-PAY-18 가맹점 API 밖의 경로에는 서명 검증을 적용하지 않는다`() {
         assertThat(rest.getForEntity("/actuator/health", String::class.java).statusCode).isEqualTo(HttpStatus.OK)
     }
