@@ -7,7 +7,7 @@ import java.math.BigInteger
  * 개발지시서 3장의 설정을 묶은 타입이 있는 설정 클래스.
  * application.yml이 3장의 환경 변수 이름을 이 클래스의 속성으로 옮긴다.
  *
- * DEPOSIT_SEED, VAULT_PRIVATE_KEY, RELAYER_PRIVATE_KEY는 여기에 넣지 않는다.
+ * 시드와 개인키(VAULT_PRIVATE_KEY, RELAYER_PRIVATE_KEY)는 여기에 넣지 않는다.
  * 3장은 이 값을 읽는 모듈을 하나로 정하므로, 그 모듈(서명 모듈, 출금 워커, 수집 워커)이 해당 WP에서 직접 읽는다.
  * 여기서는 기동 시 값이 있는지만 확인한다(Settings.REQUIRED).
  *

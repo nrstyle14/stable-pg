@@ -16,13 +16,17 @@ import java.util.Base64
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 abstract class IntegrationTestSupport {
     companion object {
+        const val TEST_XPUB =
+            "xpub68Gmy5EdvgibQVfPdqkBBCHxA5htiqg55crXYuXoQRKfDBFA1WEjWgP6LHhwBZeNK1VTsfTFUHCdrfp1bgwQ9xv5ski8PX9rL2dZXvgGDnw"
+
         val mysql: MySQLContainer<*> = MySQLContainer("mysql:8.4").apply { start() }
 
         init {
             Settings.REQUIRED.forEach { System.setProperty(it, "placeholder-not-a-real-value") }
             // 서명 비밀키 암호화 키는 형식을 검사하므로 실행마다 무작위 32바이트를 만든다. 실제 키가 아니다.
             System.setProperty("SIGNING_SECRET_KEK", Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)))
-            System.setProperty("DEPOSIT_XPUB", "xpub-placeholder")
+            // 입금 주소 파생용 확장 공개키. BIP-32 테스트 벡터 1의 공개 확장키(m/0H)다. 실제 지갑 키가 아니다.
+            System.setProperty("DEPOSIT_XPUB", TEST_XPUB)
             System.setProperty("TOKEN_DECIMALS", "6")
             System.setProperty("REFUND_APPROVAL_AMOUNT", "1000000000")
             System.setProperty("VAULT_ADDRESS", "0x00000000000000000000000000000000000000AA")

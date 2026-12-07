@@ -1,5 +1,6 @@
 package io.stablepg.common.config
 
+import io.stablepg.chain.sweep.SigningModuleSettings
 import org.springframework.core.env.PropertyResolver
 
 /**
@@ -23,13 +24,14 @@ object Settings {
     /**
      * 3장에서 기본값이 '없음'인 설정과, 기본값이 'compose 값'인 접속 정보.
      * 접속 정보는 compose가 채워 주므로 애플리케이션에서는 필수로 본다.
+     * 시드 설정의 이름은 서명 모듈만 알도록 [SigningModuleSettings]에서 가져온다(TC-CHN-09).
      */
     val REQUIRED: List<String> = listOf(
         "CHAIN_RPC_URL",
         "CHAIN_RPC_URL_FALLBACK",
         "TOKEN_DECIMALS",
         "DEPOSIT_XPUB",
-        "DEPOSIT_SEED",
+    ) + SigningModuleSettings.REQUIRED_ENV + listOf(
         "VAULT_ADDRESS",
         "VAULT_PRIVATE_KEY",
         "RELAYER_PRIVATE_KEY",

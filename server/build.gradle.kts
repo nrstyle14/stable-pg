@@ -28,6 +28,8 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("org.flywaydb:flyway-core")
     implementation("org.flywaydb:flyway-mysql")
+    // 입금 주소 파생(BIP-32 공개키 파생, secp256k1, Keccak-256)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

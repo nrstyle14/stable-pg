@@ -107,9 +107,9 @@ sequenceDiagram
 
 ## 실행 방법
 
-Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식)과 가맹점 API 인증 필터만 동작하며, 가맹점 API 엔드포인트는 아직 없습니다.
+Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식), 가맹점 API 인증, 결제 생성·조회·취소 API가 동작합니다. 입금 감지와 승인, 환불, 정산은 아직 없습니다.
 
-1. 루트에서 `.env.example`을 `.env`로 복사하고 값을 채웁니다. 기본값이 없는 설정이 비어 있으면 애플리케이션이 빠진 이름을 알리고 기동하지 않습니다. DB와 Kafka 접속 정보는 비워 두면 compose 값을 씁니다. `SIGNING_SECRET_KEK`는 32바이트 키를 Base64로 적은 값이어야 합니다(예: `openssl rand -base64 32`).
+1. 루트에서 `.env.example`을 `.env`로 복사하고 값을 채웁니다. 기본값이 없는 설정이 비어 있으면 애플리케이션이 빠진 이름을 알리고 기동하지 않습니다. DB와 Kafka 접속 정보는 비워 두면 compose 값을 씁니다. `SIGNING_SECRET_KEK`는 32바이트 키를 Base64로 적은 값이어야 합니다(예: `openssl rand -base64 32`). `DEPOSIT_XPUB`는 입금 주소를 파생할 확장 공개키(xpub 또는 tpub)여야 하며, 주소는 `DEPOSIT_XPUB/{파생 번호}` 경로로 계산합니다.
 2. 전체 구성을 기동합니다.
 
    ```bash
