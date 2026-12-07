@@ -14,7 +14,7 @@ import org.testcontainers.containers.MySQLContainer
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 abstract class IntegrationTestSupport {
     companion object {
-        private val mysql: MySQLContainer<*> = MySQLContainer("mysql:8.4").apply { start() }
+        val mysql: MySQLContainer<*> = MySQLContainer("mysql:8.4").apply { start() }
 
         init {
             Settings.REQUIRED.forEach { System.setProperty(it, "placeholder-not-a-real-value") }
