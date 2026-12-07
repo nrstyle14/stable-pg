@@ -1,0 +1,110 @@
+package io.stablepg.ledger
+
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.support.GeneratedKeyHolder
+import org.springframework.stereotype.Repository
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.sql.ResultSet
+import java.sql.Statement
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+
+/**
+ * ledger_txn, ledger_entry 저장소. 삽입과 조회만 있다(LED-02).
+ *
+ * JPA 대신 JdbcTemplate을 쓴다. JPA로 삽입하다 유일 제약에 걸리면 호출자의 트랜잭션 전체가
+ * 롤백 전용으로 바뀌어, 기존 묶음을 반환해도 호출자가 커밋할 수 없기 때문이다.
+ * 시각은 UTC의 LocalDateTime으로 바꿔 넘겨 JVM 시간대와 무관하게 저장한다.
+ */
+@Repository
+internal class LedgerStore(private val jdbc: JdbcTemplate) {
+
+    fun insertTxn(type: JournalType, refType: RefType, refId: Long, createdAt: Instant): Long {
+        val keys = GeneratedKeyHolder()
+        jdbc.update({ con ->
+            con.prepareStatement(
+                "INSERT INTO ledger_txn (txn_type, ref_type, ref_id, created_at) VALUES (?, ?, ?, ?)",
+                Statement.RETURN_GENERATED_KEYS,
+            ).apply {
+                setString(1, type.name)
+                setString(2, refType.name)
+                setLong(3, refId)
+                setObject(4, toUtc(createdAt))
+            }
+        }, keys)
+        return keys.key!!.toLong()
+    }
+
+    fun insertEntries(txnId: Long, lines: List<JournalLine>, createdAt: Instant) {
+        jdbc.batchUpdate(
+            "INSERT INTO ledger_entry (txn_id, account_code, merchant_id, side, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            lines.map { line ->
+                arrayOf<Any?>(txnId, line.account.name, line.merchantId, line.side.name, BigDecimal(line.amount), toUtc(createdAt))
+            },
+        )
+    }
+
+    /**
+     * 같은 원인의 묶음을 찾는다. 다른 트랜잭션이 방금 커밋한 행도 보이도록 잠금 읽기(FOR SHARE)를 쓴다.
+     * REPEATABLE READ의 일반 SELECT는 트랜잭션 시작 때의 스냅샷을 읽어 그 행을 놓칠 수 있다.
+     */
+    fun findTxnLocking(type: JournalType, refType: RefType, refId: Long): RecordedJournal? {
+        val txn = jdbc.query(
+            "SELECT id, created_at FROM ledger_txn WHERE txn_type = ? AND ref_type = ? AND ref_id = ? FOR SHARE",
+            { rs, _ -> rs.getLong("id") to rs.getObject("created_at", LocalDateTime::class.java) },
+            type.name, refType.name, refId,
+        ).singleOrNull() ?: return null
+
+        val lines = jdbc.query(
+            "SELECT account_code, merchant_id, side, amount FROM ledger_entry WHERE txn_id = ? ORDER BY id FOR SHARE",
+            { rs, _ -> toLine(rs) },
+            txn.first,
+        )
+        return RecordedJournal(
+            txnId = txn.first,
+            type = type,
+            refType = refType,
+            refId = refId,
+            lines = lines,
+            createdAt = txn.second.toInstant(ZoneOffset.UTC),
+            newlyRecorded = false,
+        )
+    }
+
+    /** 전체 분개 행의 차변·대변 합계. */
+    fun sumBySide(): Map<Side, BigInteger> =
+        sums("SELECT side, COALESCE(SUM(amount), 0) AS total FROM ledger_entry GROUP BY side")
+
+    /** 한 계정의 차변·대변 합계. merchantId를 주면 그 가맹점 행만 더한다. */
+    fun sumBySide(account: LedgerAccount, merchantId: Long?): Map<Side, BigInteger> =
+        if (merchantId == null) {
+            sums(
+                "SELECT side, COALESCE(SUM(amount), 0) AS total FROM ledger_entry WHERE account_code = ? GROUP BY side",
+                account.name,
+            )
+        } else {
+            sums(
+                "SELECT side, COALESCE(SUM(amount), 0) AS total FROM ledger_entry " +
+                    "WHERE account_code = ? AND merchant_id = ? GROUP BY side",
+                account.name, merchantId,
+            )
+        }
+
+    private fun sums(sql: String, vararg args: Any): Map<Side, BigInteger> =
+        jdbc.query(sql, { rs, _ -> Side.valueOf(rs.getString("side")) to rs.getBigDecimal("total").toBigIntegerExact() }, *args)
+            .toMap()
+
+    private fun toLine(rs: ResultSet): JournalLine {
+        val merchantId = rs.getLong("merchant_id").takeUnless { rs.wasNull() }
+        return JournalLine(
+            account = LedgerAccount.valueOf(rs.getString("account_code")),
+            side = Side.valueOf(rs.getString("side")),
+            amount = rs.getBigDecimal("amount").toBigIntegerExact(),
+            merchantId = merchantId,
+        )
+    }
+
+    private fun toUtc(instant: Instant): LocalDateTime = LocalDateTime.ofInstant(instant, ZoneOffset.UTC)
+}
