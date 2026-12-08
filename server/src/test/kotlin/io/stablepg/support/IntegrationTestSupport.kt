@@ -9,7 +9,7 @@ import java.util.Base64
 
 /**
  * 통합 테스트 기반. Testcontainers의 MySQL과 Kafka를 한 번 띄워 모든 통합 테스트가 같이 쓴다.
- * outbox 릴레이 스케줄러는 끈다. 이벤트 테스트가 릴레이를 직접 불러 실행 시점을 정한다.
+ * outbox 릴레이와 블록 스캐너 스케줄러는 끈다. 테스트가 직접 불러 실행 시점을 정한다.
  *
  * 설정 점검은 Spring 컨텍스트보다 먼저 환경 변수 이름으로 값을 확인하므로,
  * 컨테이너 접속 정보와 필수 설정을 같은 이름의 시스템 속성으로 넣는다.
@@ -36,6 +36,7 @@ abstract class IntegrationTestSupport {
             System.setProperty("SWEEP_DELEGATE_ADDRESS", "0x00000000000000000000000000000000000000BB")
             System.setProperty("KAFKA_BOOTSTRAP_SERVERS", kafka.bootstrapServers)
             System.setProperty("stablepg.outbox.relay-enabled", "false")
+            System.setProperty("stablepg.scanner.enabled", "false")
             System.setProperty("DB_URL", mysql.jdbcUrl)
             System.setProperty("DB_USER", mysql.username)
             System.setProperty("DB_PASSWORD", mysql.password)

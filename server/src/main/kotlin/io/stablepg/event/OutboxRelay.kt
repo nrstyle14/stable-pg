@@ -6,7 +6,6 @@ import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.kafka.core.KafkaTemplate
-import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Repository
@@ -114,7 +113,6 @@ internal class OutboxRelay(
  * 통합 테스트는 릴레이를 직접 불러 실행 시점을 정하려고 끈다.
  */
 @Component
-@EnableScheduling
 @ConditionalOnProperty(name = ["stablepg.outbox.relay-enabled"], havingValue = "true", matchIfMissing = true)
 internal class OutboxRelayScheduler(private val relay: OutboxRelay) {
     private val log = LoggerFactory.getLogger(javaClass)

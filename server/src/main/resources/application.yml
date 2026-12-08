@@ -18,6 +18,11 @@ spring:
       ack-mode: manual_immediate
   application:
     name: stablepg
+  task:
+    scheduling:
+      pool:
+        # outbox 릴레이, 블록 스캐너, 지연 지표가 서로 막지 않도록 스레드를 나눈다.
+        size: 4
   datasource:
     url: ${DB_URL}
     username: ${DB_USER}

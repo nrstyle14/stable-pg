@@ -19,6 +19,7 @@ import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.common.serialization.StringDeserializer
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.doCallRealMethod
 import org.mockito.Mockito.doThrow
@@ -52,6 +53,15 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
     @Autowired lateinit var statusService: PaymentStatusService
 
     private val tx by lazy { TransactionTemplate(transactionManager) }
+
+    /**
+     * 다른 테스트 클래스(체인 테스트 등)가 남긴 미발행 outbox 행은 이 클래스의 검증 대상이 아니다.
+     * 그대로 두면 drainOutbox가 함께 발행하고 테스트 컨슈머가 분개를 남겨, 뒤이은 원장 테스트의 잔액 변화량과 섞인다.
+     */
+    @BeforeEach
+    fun isolateOutbox() {
+        jdbc.update("UPDATE outbox_event SET published_at = UTC_TIMESTAMP(6) WHERE published_at IS NULL")
+    }
 
     @Test
     fun `TC-EVT-01 상태 변경 트랜잭션이 중간에 실패하면 상태는 그대로이고 outbox 행도 남지 않는다`() {
