@@ -29,6 +29,7 @@ abstract class ChainTestSupport : IntegrationTestSupport() {
             registry.add("stablepg.chain.confirmations") { CONFIRMATIONS }
             registry.add("stablepg.chain.scan-batch-blocks") { SCAN_BATCH_BLOCKS }
             registry.add("stablepg.token.address") { token }
+            registry.add("stablepg.consumers.auto-startup") { true }
         }
     }
 }

@@ -1,6 +1,8 @@
 package io.stablepg.payment
 
+import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
@@ -28,6 +30,14 @@ internal interface PaymentRepository : JpaRepository<Payment, Long> {
         @Param("to") to: PaymentStatus,
         @Param("now") now: Instant,
     ): Int
+}
+
+internal interface PaymentLockRepository : JpaRepository<Payment, Long> {
+    /** 입금 주소로 결제를 찾아 행을 잠근다. 입금 매칭이 취소·만료와 겹치지 않게 한다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.depositAddress = :address")
+    fun lockByDepositAddress(@Param("address") address: String): Payment?
+
 }
 
 internal interface PaymentStatusHistoryRepository : JpaRepository<PaymentStatusHistory, Long>

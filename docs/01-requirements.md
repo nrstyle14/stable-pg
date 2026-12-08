@@ -71,6 +71,7 @@ stateDiagram-v2
     REQUESTED --> EXPIRED: 만료 시각 경과
     DETECTED --> APPROVED: 컨펌 수 충족
     DETECTED --> REQUESTED: 리오그로 입금 소실
+    APPROVED --> REQUESTED: 리오그로 입금 소실(역분개)
     APPROVED --> PARTIAL_REFUNDED: 부분 환불 완료
     APPROVED --> REFUNDED: 전액 환불 완료
     PARTIAL_REFUNDED --> REFUNDED: 누적 환불액이 승인액에 도달
@@ -86,6 +87,7 @@ stateDiagram-v2
 | 요청(REQUESTED) | 만료 시각 경과 | 만료(EXPIRED) |
 | 입금 감지(DETECTED) | 필요한 컨펌 수 충족 | 승인(APPROVED) |
 | 입금 감지(DETECTED) | 리오그로 입금 트랜잭션 소실 | 요청(REQUESTED) |
+| 승인(APPROVED) | 리오그로 입금 트랜잭션 소실. 역분개 후 복구 | 요청(REQUESTED) |
 | 승인(APPROVED) | 부분 환불 완료 | 부분 환불(PARTIAL\_REFUNDED) |
 | 승인(APPROVED), 부분 환불 | 누적 환불액이 승인액에 도달 | 환불(REFUNDED) |
 

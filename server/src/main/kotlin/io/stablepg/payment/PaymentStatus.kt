@@ -34,7 +34,7 @@ enum class PaymentStatus {
         val TRANSITIONS: Map<PaymentStatus, Set<PaymentStatus>> = mapOf(
             REQUESTED to setOf(DETECTED, CANCELED, EXPIRED),
             DETECTED to setOf(APPROVED, REQUESTED),
-            APPROVED to setOf(PARTIAL_REFUNDED, REFUNDED),
+            APPROVED to setOf(PARTIAL_REFUNDED, REFUNDED, REQUESTED),
             PARTIAL_REFUNDED to setOf(REFUNDED),
             REFUNDED to emptySet(),
             CANCELED to emptySet(),

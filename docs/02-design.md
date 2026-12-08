@@ -310,7 +310,7 @@ POST /api/v1/payments/{paymentKey}/refunds
 1. scanned\_block을 뒤에서부터 노드의 블록 해시와 비교해 마지막으로 일치하는 블록을 찾는다.
 2. 그 이후 블록에서 수집한 전송을 ORPHANED로 바꾸고 transfer.orphaned를 발행한다.
 3. 커서를 일치 블록으로 되돌리고 다시 수집한다.
-4. payment-matcher는 transfer.orphaned를 받으면 입금 감지 상태의 결제를 요청 상태로 되돌린다. 이미 승인된 결제면 PAYMENT\_REVERTED 분개를 기록하고 소실 트랜잭션 불일치를 등록한다.
+4. payment-matcher는 transfer.orphaned를 받으면 입금 감지 상태의 결제를 요청 상태로 되돌린다. 이미 승인된 결제면 PAYMENT\_REVERTED 분개를 기록하고 소실 트랜잭션 불일치를 등록한 뒤 결제를 요청 상태로 되돌리고 payment.reverted를 발행한다.
 
 ### 8.3 입금 주소 파생
 

@@ -22,6 +22,7 @@ class PaymentStatusTest {
         DETECTED to REQUESTED,
         APPROVED to PARTIAL_REFUNDED,
         APPROVED to REFUNDED,
+        APPROVED to REQUESTED,
         PARTIAL_REFUNDED to REFUNDED,
     )
 

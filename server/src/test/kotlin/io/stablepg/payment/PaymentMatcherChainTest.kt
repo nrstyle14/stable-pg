@@ -1,0 +1,326 @@
+package io.stablepg.payment
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.stablepg.chain.scanner.BlockScanner
+import io.stablepg.chain.scanner.ScanOutcome
+import io.stablepg.common.Ulid
+import io.stablepg.event.EventEnvelope
+import io.stablepg.event.EventType
+import io.stablepg.event.OutboxRelay
+import io.stablepg.event.Topics
+import io.stablepg.merchant.MerchantService
+import io.stablepg.merchant.MerchantView
+import io.stablepg.merchant.NewMerchant
+import io.stablepg.support.ChainTestSupport
+import org.apache.kafka.clients.admin.AdminClient
+import org.apache.kafka.clients.admin.AdminClientConfig
+import org.apache.kafka.clients.admin.OffsetSpec
+import org.apache.kafka.clients.producer.ProducerRecord
+import org.apache.kafka.common.TopicPartition
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.kafka.core.KafkaTemplate
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.time.Duration
+import java.time.ZoneOffset
+
+/**
+ * 입금 매칭과 승인. 로컬 EVM 노드에 입금하고 스캐너 → outbox 릴레이 → Kafka → payment-matcher 전 경로를 거친다.
+ * 컨펌 수는 3이다(ChainTestSupport).
+ */
+class PaymentMatcherChainTest : ChainTestSupport() {
+
+    @Autowired lateinit var scanner: BlockScanner
+    @Autowired internal lateinit var relay: OutboxRelay
+    @Autowired internal lateinit var payments: PaymentService
+    @Autowired lateinit var statusService: PaymentStatusService
+    @Autowired lateinit var merchants: MerchantService
+    @Autowired lateinit var jdbc: JdbcTemplate
+    @Autowired lateinit var kafkaTemplate: KafkaTemplate<String, String>
+    @Autowired lateinit var mapper: ObjectMapper
+    @Autowired lateinit var transactionManager: PlatformTransactionManager
+
+    private lateinit var merchant: MerchantView
+
+    @BeforeEach
+    fun setUp() {
+        merchant = merchants.register(NewMerchant("매칭 가맹점", 100, "0x" + "b8".repeat(20))).merchant
+        anvil.mint(token, anvil.funder, BigInteger.TEN.pow(15))
+        process()
+    }
+
+    @Test
+    fun `TC-PAY-07 요청 금액을 입금하고 컨펌 수를 채우면 APPROVED, 수수료 확정, 분개 1묶음, payment_approved 1건`() {
+        val p = newPayment(25_000_000)
+        val tx = deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        val row = payment(p.id)
+        assertThat(row["status"]).isEqualTo("APPROVED")
+        assertThat(dec(row["fee_amount"])).isEqualTo(BigInteger.valueOf(250_000))
+        assertThat(row["approved_at"]).isNotNull()
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isEqualTo(1)
+        assertThat(entryAmount("PAYMENT_APPROVED", "PAYMENT", p.id, "FEE_REVENUE")).isEqualTo(BigInteger.valueOf(250_000))
+        assertThat(outbox("payment.approved", p.paymentKey)).isEqualTo(1)
+        assertThat(transferPayment(tx)).isEqualTo(p.id)
+        assertThat(history(p.id)).containsExactly("null>REQUESTED", "REQUESTED>DETECTED", "DETECTED>APPROVED")
+        assertThat(mismatchCount(p.id)).isZero()
+    }
+
+    @Test
+    fun `TC-PAY-08 요청 금액을 입금하고 컨펌 수를 채우지 않으면 DETECTED 유지, 분개 없음`() {
+        val p = newPayment(25_000_000)
+        deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS - 1)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("DETECTED")
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isZero()
+        assertThat(outbox("payment.approved", p.paymentKey)).isZero()
+    }
+
+    @Test
+    fun `TC-PAY-09 요청 금액보다 적게 입금하면 미승인, 과소 입금 불일치 1건`() {
+        val p = newPayment(25_000_000)
+        deposit(p, 20_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("REQUESTED")
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isZero()
+        val m = mismatches(p.id)
+        assertThat(m).hasSize(1)
+        assertThat(m.single()["type"]).isEqualTo("UNDERPAYMENT")
+        assertThat(dec(m.single()["diff_amount"])).isEqualTo(BigInteger.valueOf(5_000_000))
+        assertThat(m.single()["status"]).isEqualTo("OPEN")
+        assertThat(journalCount("SUSPENSE_RECEIVED", "MISMATCH", m.single()["id"] as Long)).isZero()
+    }
+
+    @Test
+    fun `TC-PAY-10 요청 100에 120을 입금하면 100으로 승인, 초과 20은 SUSPENSE_RECEIVED, 과다 입금 불일치 1건`() {
+        val p = newPayment(100)
+        deposit(p, 120)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(entryAmount("PAYMENT_APPROVED", "PAYMENT", p.id, "CUSTODY_DEPOSIT")).isEqualTo(BigInteger.valueOf(100))
+        val m = mismatches(p.id).single()
+        assertThat(m["type"]).isEqualTo("OVERPAYMENT")
+        assertThat(dec(m["diff_amount"])).isEqualTo(BigInteger.valueOf(20))
+        assertThat(entryAmount("SUSPENSE_RECEIVED", "MISMATCH", m["id"] as Long, "SUSPENSE")).isEqualTo(BigInteger.valueOf(20))
+    }
+
+    @Test
+    fun `TC-PAY-11 승인된 결제의 주소로 다시 입금하면 상태 불변, 중복 입금 불일치 1건, 입금액은 SUSPENSE`() {
+        val p = newPayment(25_000_000)
+        deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+
+        val again = deposit(p, 7_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isEqualTo(1)
+        val m = mismatches(p.id).single()
+        assertThat(m["type"]).isEqualTo("DUPLICATE_DEPOSIT")
+        assertThat(dec(m["diff_amount"])).isEqualTo(BigInteger.valueOf(7_000_000))
+        assertThat(entryAmount("SUSPENSE_RECEIVED", "MISMATCH", m["id"] as Long, "SUSPENSE")).isEqualTo(BigInteger.valueOf(7_000_000))
+        assertThat(transferPayment(again)).isNull()
+        assertThat(outbox("mismatch.opened", merchant.id.toString())).isGreaterThanOrEqualTo(1)
+    }
+
+    @Test
+    fun `TC-PAY-15 만료되거나 취소된 결제의 주소로 입금하면 상태 불변, 지연 입금 불일치 1건, 입금액은 SUSPENSE`() {
+        val canceled = newPayment(25_000_000)
+        payments.cancel(merchant.id, canceled.paymentKey)
+        val expired = newPayment(25_000_000)
+        jdbcTx { statusService.changeStatus(expired.id, PaymentStatus.REQUESTED, PaymentStatus.EXPIRED, "TC-PAY-15", Actor.System) }
+
+        deposit(canceled, 25_000_000)
+        deposit(expired, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        mapOf(canceled to "CANCELED", expired to "EXPIRED").forEach { (p, status) ->
+            assertThat(payment(p.id)["status"]).isEqualTo(status)
+            val m = mismatches(p.id).single()
+            assertThat(m["type"]).isEqualTo("LATE_DEPOSIT")
+            assertThat(entryAmount("SUSPENSE_RECEIVED", "MISMATCH", m["id"] as Long, "SUSPENSE")).isEqualTo(BigInteger.valueOf(25_000_000))
+            assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isZero()
+        }
+    }
+
+    @Test
+    fun `TC-CHN-04 입금 감지 상태에서 블록이 되돌려지면 결제가 REQUESTED로 복구된다`() {
+        val p = newPayment(25_000_000)
+        val snapshot = anvil.snapshot()
+        val tx = deposit(p, 25_000_000)
+        process()
+        assertThat(payment(p.id)["status"]).isEqualTo("DETECTED")
+
+        reorgFrom(snapshot)
+        process()
+
+        assertThat(transferStatus(tx)).isEqualTo("ORPHANED")
+        assertThat(payment(p.id)["status"]).isEqualTo("REQUESTED")
+        assertThat(transferPayment(tx)).isNull()
+        assertThat(history(p.id)).endsWith("REQUESTED>DETECTED", "DETECTED>REQUESTED")
+        assertThat(mismatchCount(p.id)).isZero()
+    }
+
+    @Test
+    fun `TC-CHN-05 승인시킨 뒤 블록을 되돌리면 PAYMENT_REVERTED 분개, 결제 상태 복구, 소실 트랜잭션 불일치 1건`() {
+        val p = newPayment(25_000_000)
+        val snapshot = anvil.snapshot()
+        val tx = deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+
+        reorgFrom(snapshot)
+        process()
+
+        assertThat(transferStatus(tx)).isEqualTo("ORPHANED")
+        val row = payment(p.id)
+        assertThat(row["status"]).isEqualTo("REQUESTED")
+        assertThat(dec(row["fee_amount"])).isZero()
+        assertThat(row["approved_at"]).isNull()
+        assertThat(journalCount("PAYMENT_REVERTED", "PAYMENT", p.id)).isEqualTo(1)
+        assertThat(entryAmount("PAYMENT_REVERTED", "PAYMENT", p.id, "CUSTODY_DEPOSIT")).isEqualTo(BigInteger.valueOf(25_000_000))
+        val m = mismatches(p.id).single()
+        assertThat(m["type"]).isEqualTo("LOST_TRANSACTION")
+        assertThat(dec(m["diff_amount"])).isEqualTo(BigInteger.valueOf(25_000_000))
+        assertThat(outbox("payment.reverted", p.paymentKey)).isEqualTo(1)
+        assertThat(history(p.id)).endsWith("DETECTED>APPROVED", "APPROVED>REQUESTED")
+    }
+
+    @Test
+    fun `TC-EVT-03 같은 eventId의 입금 확정 이벤트를 3회 받아도 분개 1묶음, processed_event 1행`() {
+        val p = newPayment(25_000_000)
+        deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS - 1)
+        process()
+        assertThat(payment(p.id)["status"]).isEqualTo("DETECTED")
+
+        anvil.mine(1)
+        catchUp()
+        val confirmed = jdbc.queryForMap(
+            "SELECT id, event_id, aggregate_key, payload, created_at FROM outbox_event WHERE event_type = 'transfer.confirmed' AND published_at IS NULL " +
+                "AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.toAddress')) = ?",
+            p.depositAddress,
+        )
+        val envelope = EventEnvelope.of(
+            confirmed["event_id"] as String,
+            EventType.TRANSFER_CONFIRMED,
+            (confirmed["created_at"] as java.time.LocalDateTime).toInstant(ZoneOffset.UTC),
+            confirmed["aggregate_key"] as String,
+            mapper.readTree(confirmed["payload"] as String),
+        ).toJson(mapper)
+        // 릴레이 대신 직접 3회 발행한다. outbox 행은 발행된 것으로 표시해 릴레이가 한 번 더 보내지 않게 한다.
+        jdbc.update("UPDATE outbox_event SET published_at = UTC_TIMESTAMP(6) WHERE id = ?", confirmed["id"])
+        repeat(3) { kafkaTemplate.send(ProducerRecord(Topics.CHAIN_TRANSFER, p.depositAddress, envelope)).get() }
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isEqualTo(1)
+        assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM processed_event WHERE consumer_group = ? AND event_id = ?",
+                Int::class.java, PaymentMatcherConsumer.GROUP, confirmed["event_id"],
+            ),
+        ).isEqualTo(1)
+        assertThat(outbox("payment.approved", p.paymentKey)).isEqualTo(1)
+    }
+
+    // ---- 도우미 ----
+
+    private fun newPayment(amount: Long): PaymentSnapshot =
+        payments.create(merchant, Ulid.next(), CreatePaymentCommand("MATCH-" + Ulid.next(), BigInteger.valueOf(amount)))
+
+    private fun deposit(p: PaymentSnapshot, amount: Long): String = anvil.transfer(token, anvil.funder, p.depositAddress, BigInteger.valueOf(amount))
+
+    /** 스냅샷 이전으로 되돌리고, 다른 해시의 블록을 원래보다 많이 쌓는다. */
+    private fun reorgFrom(snapshot: String) {
+        val before = anvil.blockNumber()
+        anvil.revert(snapshot)
+        anvil.shiftNextBlockTime(3_000)
+        anvil.mine((before - anvil.blockNumber()).toInt() + 2)
+    }
+
+    /** 스캔을 따라잡고, outbox를 모두 발행하고, payment-matcher가 토픽 끝까지 처리할 때까지 기다린다. */
+    private fun process() {
+        catchUp()
+        while (relay.relayOnce() > 0) Unit
+        awaitMatcherIdle()
+    }
+
+    private fun catchUp() {
+        repeat(200) { if (scanner.scanOnce() is ScanOutcome.UpToDate) return }
+        throw AssertionError("스캐너가 따라잡지 못했습니다")
+    }
+
+    private fun awaitMatcherIdle(timeout: Duration = Duration.ofSeconds(60)) {
+        AdminClient.create(mapOf(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers)).use { admin ->
+            val partitions = (0 until 3).map { TopicPartition(Topics.CHAIN_TRANSFER, it) }
+            val ends = admin.listOffsets(partitions.associateWith { OffsetSpec.latest() }).all().get().mapValues { it.value.offset() }
+            val deadline = System.nanoTime() + timeout.toNanos()
+            while (System.nanoTime() < deadline) {
+                val committed = admin.listConsumerGroupOffsets(PaymentMatcherConsumer.GROUP).partitionsToOffsetAndMetadata().get()
+                if (partitions.all { tp -> (ends[tp] ?: 0L) == 0L || (committed[tp]?.offset() ?: -1L) >= ends.getValue(tp) }) return
+                Thread.sleep(200)
+            }
+            throw AssertionError("payment-matcher가 시간 안에 처리하지 못했습니다")
+        }
+    }
+
+    private fun jdbcTx(block: () -> Unit) = TransactionTemplate(transactionManager).executeWithoutResult { block() }
+
+    private fun payment(id: Long): Map<String, Any?> = jdbc.queryForMap("SELECT * FROM payment WHERE id = ?", id)
+
+    private fun history(id: Long): List<String> = jdbc.queryForList(
+        "SELECT CONCAT(IFNULL(from_status, 'null'), '>', to_status) FROM payment_status_history WHERE payment_id = ? ORDER BY id",
+        String::class.java, id,
+    )
+
+    private fun transferPayment(tx: String): Long? =
+        jdbc.queryForObject("SELECT payment_id FROM chain_transfer WHERE tx_hash = ?", Long::class.javaObjectType, tx)
+
+    private fun transferStatus(tx: String): String =
+        jdbc.queryForObject("SELECT status FROM chain_transfer WHERE tx_hash = ?", String::class.java, tx)!!
+
+    private fun mismatches(paymentId: Long): List<Map<String, Any?>> =
+        jdbc.queryForList("SELECT * FROM recon_mismatch WHERE payment_id = ? ORDER BY id", paymentId)
+
+    private fun mismatchCount(paymentId: Long): Int = mismatches(paymentId).size
+
+    private fun journalCount(type: String, refType: String, refId: Long): Int = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM ledger_txn WHERE txn_type = ? AND ref_type = ? AND ref_id = ?",
+        Int::class.java, type, refType, refId,
+    )!!
+
+    private fun entryAmount(type: String, refType: String, refId: Long, account: String): BigInteger = dec(
+        jdbc.queryForObject(
+            "SELECT COALESCE(SUM(e.amount), 0) FROM ledger_entry e JOIN ledger_txn t ON t.id = e.txn_id " +
+                "WHERE t.txn_type = ? AND t.ref_type = ? AND t.ref_id = ? AND e.account_code = ?",
+            BigDecimal::class.java, type, refType, refId, account,
+        ),
+    )
+
+    private fun outbox(type: String, key: String): Int = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM outbox_event WHERE event_type = ? AND aggregate_key = ?",
+        Int::class.java, type, key,
+    )!!
+
+    private fun dec(v: Any?): BigInteger = (v as BigDecimal).toBigIntegerExact()
+}
