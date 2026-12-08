@@ -3,11 +3,13 @@ package io.stablepg.support
 import io.stablepg.common.config.Settings
 import org.springframework.boot.test.context.SpringBootTest
 import org.testcontainers.containers.MySQLContainer
+import org.testcontainers.kafka.KafkaContainer
 import java.security.SecureRandom
 import java.util.Base64
 
 /**
- * 통합 테스트 기반. Testcontainers의 MySQL을 한 번 띄워 모든 통합 테스트가 같이 쓴다.
+ * 통합 테스트 기반. Testcontainers의 MySQL과 Kafka를 한 번 띄워 모든 통합 테스트가 같이 쓴다.
+ * outbox 릴레이 스케줄러는 끈다. 이벤트 테스트가 릴레이를 직접 불러 실행 시점을 정한다.
  *
  * 설정 점검은 Spring 컨텍스트보다 먼저 환경 변수 이름으로 값을 확인하므로,
  * 컨테이너 접속 정보와 필수 설정을 같은 이름의 시스템 속성으로 넣는다.
@@ -20,6 +22,7 @@ abstract class IntegrationTestSupport {
             "xpub68Gmy5EdvgibQVfPdqkBBCHxA5htiqg55crXYuXoQRKfDBFA1WEjWgP6LHhwBZeNK1VTsfTFUHCdrfp1bgwQ9xv5ski8PX9rL2dZXvgGDnw"
 
         val mysql: MySQLContainer<*> = MySQLContainer("mysql:8.4").apply { start() }
+        val kafka: KafkaContainer = KafkaContainer("apache/kafka:3.9.1").apply { start() }
 
         init {
             Settings.REQUIRED.forEach { System.setProperty(it, "placeholder-not-a-real-value") }
@@ -31,7 +34,8 @@ abstract class IntegrationTestSupport {
             System.setProperty("REFUND_APPROVAL_AMOUNT", "1000000000")
             System.setProperty("VAULT_ADDRESS", "0x00000000000000000000000000000000000000AA")
             System.setProperty("SWEEP_DELEGATE_ADDRESS", "0x00000000000000000000000000000000000000BB")
-            System.setProperty("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+            System.setProperty("KAFKA_BOOTSTRAP_SERVERS", kafka.bootstrapServers)
+            System.setProperty("stablepg.outbox.relay-enabled", "false")
             System.setProperty("DB_URL", mysql.jdbcUrl)
             System.setProperty("DB_USER", mysql.username)
             System.setProperty("DB_PASSWORD", mysql.password)

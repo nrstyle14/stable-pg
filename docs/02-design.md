@@ -250,8 +250,7 @@ POST /api/v1/payments/{paymentKey}/refunds
 | 토픽 | 파티션 키 | 이벤트 유형 |
 | --- | --- | --- |
 | stablepg.chain.transfer | 입금 주소 | transfer.detected, transfer.confirmed, transfer.orphaned |
-| stablepg.payment | paymentKey | payment.approved, payment.expired, payment.canceled, payment.reverted |
-| stablepg.refund | paymentKey | refund.accepted, refund.completed, refund.failed |
+| stablepg.payment | paymentKey | payment.approved, payment.expired, payment.canceled, payment.reverted, refund.accepted, refund.completed, refund.failed |
 | stablepg.settlement | 가맹점 ID | settlement.confirmed, settlement.paid, settlement.payout\_failed |
 | stablepg.recon | 가맹점 ID | mismatch.opened, mismatch.resolved |
 | {토픽}.dlq | 원본과 동일 | 재시도 한도를 넘긴 이벤트 |
@@ -284,8 +283,8 @@ POST /api/v1/payments/{paymentKey}/refunds
 | --- | --- | --- | --- |
 | payment-matcher | stablepg.chain.transfer | 입금을 결제와 매칭해 입금 감지·승인·복구 처리. 매칭되지 않으면 불일치 등록 | PAY-04, PAY-05, PAY-07 |
 | sweep-requester | stablepg.payment | 승인된 결제의 수집 요청 생성 | CHN-11 |
-| webhook-sender | stablepg.payment, stablepg.refund, stablepg.settlement | 웹훅 발송과 재시도 예약 | PAY-12 |
-| stat-aggregator | stablepg.payment, stablepg.refund | 일별 집계 증분 갱신 | AGG-01 |
+| webhook-sender | stablepg.payment, stablepg.settlement | 웹훅 발송과 재시도 예약 | PAY-12 |
+| stat-aggregator | stablepg.payment | 일별 집계 증분 갱신 | AGG-01 |
 | settlement-holder | stablepg.recon | 미해결 불일치 가맹점의 정산 자동 보류 | STL-09 |
 
 - 컨슈머는 처리와 같은 트랜잭션에서 processed\_event에 (컨슈머 그룹, eventId)를 추가한다. 유일 제약 위반이면 이미 처리한 이벤트로 보고 건너뛴다(EVT-03).

@@ -1,0 +1,214 @@
+package io.stablepg.event
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.stablepg.common.Ulid
+import io.stablepg.merchant.MerchantService
+import io.stablepg.merchant.NewMerchant
+import io.stablepg.payment.CreatePaymentCommand
+import io.stablepg.payment.PaymentService
+import io.stablepg.payment.PaymentStatus
+import io.stablepg.payment.PaymentStatusService
+import io.stablepg.payment.Actor
+import io.stablepg.support.IntegrationTestSupport
+import org.apache.kafka.clients.admin.AdminClient
+import org.apache.kafka.clients.admin.AdminClientConfig
+import org.apache.kafka.clients.consumer.ConsumerConfig
+import org.apache.kafka.clients.consumer.KafkaConsumer
+import org.apache.kafka.clients.producer.ProducerRecord
+import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.common.serialization.StringDeserializer
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
+import org.mockito.Mockito.doCallRealMethod
+import org.mockito.Mockito.doThrow
+import org.mockito.ArgumentMatchers.anyList
+import org.mockito.ArgumentMatchers.any
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.context.annotation.Import
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.kafka.core.KafkaTemplate
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+import java.math.BigInteger
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+
+@Import(TestLedgerConsumerConfig::class)
+class EventPipelineIntegrationTest : IntegrationTestSupport() {
+
+    @Autowired lateinit var recorder: EventRecorder
+    @Autowired internal lateinit var relay: OutboxRelay
+    @MockitoSpyBean internal lateinit var outboxStore: OutboxStore
+    @Autowired lateinit var consumer: TestLedgerConsumer
+    @Autowired lateinit var kafkaTemplate: KafkaTemplate<String, String>
+    @Autowired lateinit var mapper: ObjectMapper
+    @Autowired lateinit var jdbc: JdbcTemplate
+    @Autowired lateinit var transactionManager: PlatformTransactionManager
+    @Autowired lateinit var merchants: MerchantService
+    @Autowired internal lateinit var payments: PaymentService
+    @Autowired lateinit var statusService: PaymentStatusService
+
+    private val tx by lazy { TransactionTemplate(transactionManager) }
+
+    @Test
+    fun `TC-EVT-01 상태 변경 트랜잭션이 중간에 실패하면 상태는 그대로이고 outbox 행도 남지 않는다`() {
+        val merchant = merchants.register(NewMerchant("이벤트 가맹점", 100, "0x" + "c3".repeat(20))).merchant
+        val payment = payments.create(merchant, Ulid.next(), CreatePaymentCommand("EVT01-" + Ulid.next(), BigInteger.valueOf(25_000_000)))
+        var eventId: String? = null
+
+        assertThatThrownBy {
+            tx.executeWithoutResult {
+                assertThat(statusService.changeStatus(payment.id, PaymentStatus.REQUESTED, PaymentStatus.CANCELED, "TC-EVT-01", Actor.System)).isTrue()
+                eventId = recorder.record(EventType.PAYMENT_CANCELED, payment.paymentKey, mapOf("merchantId" to merchant.id))
+                throw IllegalStateException("상태 변경 뒤 실패")
+            }
+        }.isInstanceOf(IllegalStateException::class.java)
+
+        assertThat(eventId).isNotNull()
+        assertThat(jdbc.queryForObject("SELECT status FROM payment WHERE id = ?", String::class.java, payment.id)).isEqualTo("REQUESTED")
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = ?", Int::class.java, payment.id)).isEqualTo(1)
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event WHERE event_id = ?", Int::class.java, eventId)).isZero()
+    }
+
+    @Test
+    fun `TC-EVT-01 트랜잭션 밖에서는 이벤트를 기록할 수 없다`() {
+        assertThatThrownBy { recorder.record(EventType.PAYMENT_CANCELED, "key", mapOf("a" to 1)) }
+            .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException::class.java)
+    }
+
+    @Test
+    fun `TC-EVT-02 발행 직후 published_at 갱신 전에 중단되면 다시 발행되고 컨슈머 반영은 1회다`() {
+        val eventId = tx.execute { recorder.record(EventType.TRANSFER_CONFIRMED, "0x" + "d4".repeat(20), mapOf("amount" to "1000000")) }!!
+
+        doThrow(IllegalStateException("published_at 갱신 전 중단")).`when`(outboxStore).markPublished(anyList(), any(Instant::class.java) ?: Instant.EPOCH)
+        // @Repository의 예외 변환을 거쳐 나오므로 원인 메시지로 확인한다.
+        assertThatThrownBy { relay.relayOnce() }.hasRootCauseMessage("published_at 갱신 전 중단")
+        assertThat(publishedAt(eventId)).isNull()
+
+        doCallRealMethod().`when`(outboxStore).markPublished(anyList(), any(Instant::class.java) ?: Instant.EPOCH)
+        drainOutbox()
+        assertThat(publishedAt(eventId)).isNotNull()
+
+        await("두 번 발행된 이벤트를 두 번 받음") { consumer.deliveriesOf(eventId).size >= 2 }
+        await("반영 기록") { processedCount(eventId) == 1 }
+        assertThat(consumer.deliveriesOf(eventId)).hasSize(2)
+        assertThat(consumer.appliedRefs[eventId]).hasSize(1)
+        assertThat(journalCount(consumer.appliedRefs.getValue(eventId))).isEqualTo(1)
+    }
+
+    @Test
+    fun `TC-EVT-03 같은 eventId의 입금 확정 이벤트를 3회 발행하면 분개 1묶음과 processed_event 1행만 남는다`() {
+        val eventId = UUID.randomUUID().toString()
+        val address = "0x" + "e5".repeat(20)
+        val json = EventEnvelope.of(eventId, EventType.TRANSFER_CONFIRMED, Instant.now(), address, mapper.valueToTree(mapOf("amount" to "1000000"))).toJson(mapper)
+        repeat(3) { kafkaTemplate.send(ProducerRecord(Topics.CHAIN_TRANSFER, address, json)).get() }
+
+        await("3회 수신") { consumer.deliveriesOf(eventId).size >= 3 }
+        assertThat(consumer.deliveriesOf(eventId)).hasSize(3)
+        assertThat(processedCount(eventId)).isEqualTo(1)
+        assertThat(consumer.appliedRefs[eventId]).hasSize(1)
+        assertThat(journalCount(consumer.appliedRefs.getValue(eventId))).isEqualTo(1)
+    }
+
+    @Test
+    fun `TC-EVT-04 한 결제의 승인과 환불 이벤트는 같은 파티션에 발행 순서대로 수신된다`() {
+        val paymentKey = Ulid.next()
+        val approved = tx.execute { recorder.record(EventType.PAYMENT_APPROVED, paymentKey, mapOf("amount" to "25000000")) }!!
+        val refund = tx.execute { recorder.record(EventType.REFUND_ACCEPTED, paymentKey, mapOf("refundAmount" to "1000000")) }!!
+        drainOutbox()
+
+        await("두 이벤트 수신") { consumer.deliveriesOf(approved).isNotEmpty() && consumer.deliveriesOf(refund).isNotEmpty() }
+        val a = consumer.deliveriesOf(approved).first()
+        val r = consumer.deliveriesOf(refund).first()
+        assertThat(a.topic).isEqualTo(Topics.PAYMENT)
+        assertThat(r.topic).isEqualTo(Topics.PAYMENT)
+        assertThat(r.partition).isEqualTo(a.partition)
+        assertThat(r.offset).isGreaterThan(a.offset)
+        assertThat(consumer.deliveries.indexOf(r)).isGreaterThan(consumer.deliveries.indexOf(a))
+    }
+
+    @Test
+    fun `TC-EVT-05 항상 실패하는 이벤트는 3회 재시도 후 DLQ에 1건 가고 뒤따르는 이벤트는 정상 처리된다`() {
+        val paymentKey = Ulid.next()
+        val failing = tx.execute { recorder.record(EventType.PAYMENT_APPROVED, paymentKey, mapOf("fail" to true)) }!!
+        val following = tx.execute { recorder.record(EventType.PAYMENT_CANCELED, paymentKey, mapOf("fail" to false)) }!!
+        drainOutbox()
+
+        await("뒤따르는 이벤트 반영", Duration.ofSeconds(90)) { processedCount(following) == 1 }
+
+        // 최초 1회와 재시도 3회
+        assertThat(consumer.deliveriesOf(failing)).hasSize(4)
+        assertThat(processedCount(failing)).isZero()
+        assertThat(consumer.appliedRefs[following]).hasSize(1)
+
+        val failedPartition = consumer.deliveriesOf(failing).first().partition
+        val dlq = readAll(Topics.dlqOf(Topics.PAYMENT)).filter { it.value().contains(failing) }
+        assertThat(dlq).hasSize(1)
+        assertThat(dlq.single().partition()).isEqualTo(failedPartition)
+        assertThat(dlq.single().key()).isEqualTo(paymentKey)
+
+        // 실패 레코드와 뒤 레코드의 오프셋이 모두 커밋되어 다시 받지 않는다.
+        val followingOffset = consumer.deliveriesOf(following).single().offset
+        await("오프셋 커밋") { committedOffset(TopicPartition(Topics.PAYMENT, failedPartition)) == followingOffset + 1 }
+    }
+
+    private fun drainOutbox() {
+        while (relay.relayOnce() > 0) Unit
+    }
+
+    private fun publishedAt(eventId: String): Any? =
+        jdbc.queryForObject("SELECT published_at FROM outbox_event WHERE event_id = ?", Any::class.java, eventId)
+
+    private fun processedCount(eventId: String): Int = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM processed_event WHERE consumer_group = ? AND event_id = ?",
+        Int::class.java,
+        TestLedgerConsumer.GROUP,
+        eventId,
+    )!!
+
+    private fun journalCount(refIds: List<Long>): Int = refIds.sumOf {
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM ledger_txn WHERE txn_type = 'SUSPENSE_RECEIVED' AND ref_type = 'MISMATCH' AND ref_id = ?",
+            Int::class.java,
+            it,
+        )!!
+    }
+
+    private fun readAll(topic: String): List<org.apache.kafka.clients.consumer.ConsumerRecord<String, String>> {
+        val props = mapOf(
+            ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers,
+            ConsumerConfig.GROUP_ID_CONFIG to "dlq-reader-" + UUID.randomUUID(),
+            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG to "earliest",
+        )
+        KafkaConsumer(props, StringDeserializer(), StringDeserializer()).use { c ->
+            c.subscribe(listOf(topic))
+            val out = mutableListOf<org.apache.kafka.clients.consumer.ConsumerRecord<String, String>>()
+            val deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos()
+            while (System.nanoTime() < deadline) {
+                c.poll(Duration.ofMillis(500)).forEach { out += it }
+                if (out.isNotEmpty() && c.assignment().isNotEmpty()) {
+                    val end = c.endOffsets(c.assignment())
+                    if (c.assignment().all { c.position(it) >= end.getValue(it) }) break
+                }
+            }
+            return out
+        }
+    }
+
+    private fun committedOffset(tp: TopicPartition): Long? =
+        AdminClient.create(mapOf(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers)).use { admin ->
+            admin.listConsumerGroupOffsets(TestLedgerConsumer.GROUP).partitionsToOffsetAndMetadata().get()[tp]?.offset()
+        }
+
+    private fun await(what: String, timeout: Duration = Duration.ofSeconds(30), condition: () -> Boolean) {
+        val deadline = System.nanoTime() + timeout.toNanos()
+        while (System.nanoTime() < deadline) {
+            if (condition()) return
+            Thread.sleep(200)
+        }
+        throw AssertionError("시간 안에 충족되지 않았습니다: $what")
+    }
+}

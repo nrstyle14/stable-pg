@@ -1,5 +1,21 @@
 # 값은 모두 환경 변수(개발지시서 3장)에서 온다. 기본값은 Settings.kt 한 곳에서 채운다.
 spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      isolation-level: read_committed
+    listener:
+      ack-mode: manual_immediate
   application:
     name: stablepg
   datasource:
