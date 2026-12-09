@@ -1,6 +1,7 @@
 package io.stablepg.chain.scanner
 
 import io.stablepg.common.config.StablePgProperties
+import io.stablepg.chain.sweep.SweepService
 import io.stablepg.event.EventRecorder
 import io.stablepg.event.EventType
 import io.stablepg.payment.DepositAddressDirectory
@@ -46,6 +47,7 @@ class BlockScanner internal constructor(
     private val rpc: ChainRpcClient,
     private val store: ScanStore,
     private val addresses: DepositAddressDirectory,
+    private val sweeps: SweepService,
     private val events: EventRecorder,
     private val lag: ScanLagMonitor,
     private val properties: StablePgProperties,
@@ -162,7 +164,10 @@ class BlockScanner internal constructor(
                 val cursor = store.cursor(chainId) ?: return@execute 0
                 store.lockDetectedUpTo(cursor - properties.chain.confirmations, CONFIRM_BATCH).count { t ->
                     store.changeStatus(t.id, TransferStatus.DETECTED, TransferStatus.CONFIRMED).also { changed ->
-                        if (changed) record(EventType.TRANSFER_CONFIRMED, t.id, t.txHash, t.logIndex, t.blockNumber, t.blockHash, t.from, t.to, t.amount, t.direction)
+                        if (!changed) return@also
+                        record(EventType.TRANSFER_CONFIRMED, t.id, t.txHash, t.logIndex, t.blockNumber, t.blockHash, t.from, t.to, t.amount, t.direction)
+                        // 설계 8.4 4단계. 수집 확정과 SWEEP_CONFIRMED 분개를 전송 확정과 같은 트랜잭션에 넣는다.
+                        if (t.direction == TransferDirection.SWEEP) sweeps.confirm(t.from, t.txHash, t.amount)
                     }
                 }
             }!!

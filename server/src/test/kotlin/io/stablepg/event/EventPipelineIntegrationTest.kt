@@ -125,8 +125,12 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
 
     @Test
     fun `TC-EVT-04 한 결제의 승인과 환불 이벤트는 같은 파티션에 발행 순서대로 수신된다`() {
-        val paymentKey = Ulid.next()
-        val approved = tx.execute { recorder.record(EventType.PAYMENT_APPROVED, paymentKey, mapOf("amount" to "25000000")) }!!
+        // 같은 Kafka를 쓰는 업무 컨슈머(sweep-requester)도 이 이벤트를 받으므로 실제 결제를 가리키게 한다.
+        val merchant = merchants.register(NewMerchant("순서 가맹점", 100, "0x" + "c4".repeat(20))).merchant
+        val paymentKey = payments.create(merchant, Ulid.next(), CreatePaymentCommand("EVT04-" + Ulid.next(), BigInteger.valueOf(25_000_000))).paymentKey
+        val approved = tx.execute {
+            recorder.record(EventType.PAYMENT_APPROVED, paymentKey, mapOf("paymentKey" to paymentKey, "amount" to "25000000"))
+        }!!
         val refund = tx.execute { recorder.record(EventType.REFUND_ACCEPTED, paymentKey, mapOf("refundAmount" to "1000000")) }!!
         drainOutbox()
 
@@ -143,7 +147,8 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
     @Test
     fun `TC-EVT-05 항상 실패하는 이벤트는 3회 재시도 후 DLQ에 1건 가고 뒤따르는 이벤트는 정상 처리된다`() {
         val paymentKey = Ulid.next()
-        val failing = tx.execute { recorder.record(EventType.PAYMENT_APPROVED, paymentKey, mapOf("fail" to true)) }!!
+        // 업무 컨슈머가 처리하지 않는 유형을 써서, DLQ에는 테스트 컨슈머가 보낸 1건만 남게 한다.
+        val failing = tx.execute { recorder.record(EventType.PAYMENT_EXPIRED, paymentKey, mapOf("fail" to true)) }!!
         val following = tx.execute { recorder.record(EventType.PAYMENT_CANCELED, paymentKey, mapOf("fail" to false)) }!!
         drainOutbox()
 

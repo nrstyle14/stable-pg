@@ -93,12 +93,12 @@ ERD, 관계 정의, 전체 DDL, 인덱스 설계는 [StablePG DB 설계](03-data
 
 ### 5.2 분개 규칙
 
-A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정산 지급액, X는 미확인 입금액이다.
+A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정산 지급액, X는 미확인 입금액, S는 확정된 수집 전송액(수집 시점 입금 주소 잔액 전부)이다.
 
 | 분개 이름(txn\_type) | 발생 시점 | 차변 | 대변 |
 | --- | --- | --- | --- |
 | PAYMENT\_APPROVED | 결제 승인 | CUSTODY\_DEPOSIT A | MERCHANT\_PAYABLE A−F, FEE\_REVENUE F |
-| SWEEP\_CONFIRMED | 수집 확정 | CUSTODY\_VAULT A | CUSTODY\_DEPOSIT A |
+| SWEEP\_CONFIRMED | 수집 확정 | CUSTODY\_VAULT S | CUSTODY\_DEPOSIT S |
 | REFUND\_ACCEPTED | 환불 전송 개시 | MERCHANT\_PAYABLE R−f, FEE\_REVENUE f | REFUND\_PAYABLE R |
 | REFUND\_COMPLETED | 환불 전송 확정 | REFUND\_PAYABLE R | CUSTODY\_VAULT R |
 | REFUND\_FAILED | 환불 전송 실패 | REFUND\_PAYABLE R | MERCHANT\_PAYABLE R−f, FEE\_REVENUE f |
@@ -282,7 +282,7 @@ POST /api/v1/payments/{paymentKey}/refunds
 | 컨슈머 그룹 | 구독 토픽 | 하는 일 | 요구사항 |
 | --- | --- | --- | --- |
 | payment-matcher | stablepg.chain.transfer | 입금을 결제와 매칭해 입금 감지·승인·복구 처리. 매칭되지 않으면 불일치 등록 | PAY-04, PAY-05, PAY-07 |
-| sweep-requester | stablepg.payment | 승인된 결제의 수집 요청 생성 | CHN-11 |
+| sweep-requester | stablepg.payment, stablepg.recon | 승인된 결제와, 수집 후 다시 들어온 입금(중복·지연 입금 불일치)의 수집 요청 생성 | CHN-11, CHN-15 |
 | webhook-sender | stablepg.payment, stablepg.settlement | 웹훅 발송과 재시도 예약 | PAY-12 |
 | stat-aggregator | stablepg.payment | 일별 집계 증분 갱신 | AGG-01 |
 | settlement-holder | stablepg.recon | 미해결 불일치 가맹점의 정산 자동 보류 | STL-09 |

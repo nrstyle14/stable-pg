@@ -81,13 +81,45 @@ class AnvilNode private constructor(private val container: GenericContainer<*>) 
 
     fun nonce(address: String): Long = hexToLong(rpc("eth_getTransactionCount", address, "latest").asText())
 
+    fun tokenBalance(token: String, owner: String): BigInteger =
+        BigInteger(rpc("eth_call", mapOf("to" to token, "data" to "0x70a08231" + word(owner)), "latest").asText().removePrefix("0x"), 16)
+
+    fun ethBalance(address: String): BigInteger = BigInteger(rpc("eth_getBalance", address, "latest").asText().removePrefix("0x"), 16)
+
+    fun code(address: String): String = rpc("eth_getCode", address, "latest").asText().lowercase()
+
+    /** from에서 to로 data를 호출하는 트랜잭션을 보내고 성공했는지 돌려준다. 되돌려지면 false. from은 [impersonate]한 주소여야 한다. */
+    fun tryCall(from: String, to: String, data: String): Boolean = try {
+        sendAndWait(mapOf("from" to from, "to" to to, "data" to "0x" + data.removePrefix("0x"), "gas" to "0x30d40"))
+        true
+    } catch (e: IllegalStateException) {
+        false
+    }
+
+    /** 트랜잭션의 타입과 위임 목록 길이. 위임 목록이 없으면 0. */
+    fun transactionShape(txHash: String): Pair<String, Int> {
+        val tx = rpc("eth_getTransactionByHash", txHash)
+        return tx["type"].asText() to (tx["authorizationList"]?.size() ?: 0)
+    }
+
     private fun call(from: String, to: String, data: String, extra: Map<String, Any> = emptyMap()): String =
         sendAndWait(mapOf("from" to from, "to" to to, "data" to "0x$data") + extra)["transactionHash"].asText().lowercase()
 
     private fun sendAndWait(tx: Map<String, Any>): JsonNode {
         val hash = rpc("eth_sendTransaction", tx).asText()
-        val receipt = rpc("eth_getTransactionReceipt", hash)
-        check(!receipt.isNull && receipt["status"].asText() == "0x1") { "트랜잭션 실패: $hash" }
+        // anvil은 블록에 넣은 직후에도 영수증 조회가 잠깐 비어 있을 수 있어, 영수증이 나올 때까지 기다린다.
+        var receipt = rpc("eth_getTransactionReceipt", hash)
+        val deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos()
+        while (receipt.isNull && System.nanoTime() < deadline) {
+            Thread.sleep(20)
+            receipt = rpc("eth_getTransactionReceipt", hash)
+        }
+        check(!receipt.isNull && receipt["status"].asText() == "0x1") {
+            val from = tx["from"].toString()
+            "트랜잭션 실패: $hash receipt=${if (receipt.isNull) "없음" else receipt["status"].asText()} " +
+                "nonce(latest/pending)=${rpc("eth_getTransactionCount", from, "latest").asText()}/${rpc("eth_getTransactionCount", from, "pending").asText()} " +
+                "tx=${rpc("eth_getTransactionByHash", hash)}"
+        }
         return receipt
     }
 
@@ -122,8 +154,8 @@ class AnvilNode private constructor(private val container: GenericContainer<*>) 
 
         fun hexToLong(h: String): Long = java.lang.Long.parseLong(h.removePrefix("0x"), 16)
 
-        private fun word(address: String): String = address.removePrefix("0x").lowercase().padStart(64, '0')
+        fun word(address: String): String = address.removePrefix("0x").lowercase().padStart(64, '0')
 
-        private fun word(value: BigInteger): String = value.toString(16).padStart(64, '0')
+        fun word(value: BigInteger): String = value.toString(16).padStart(64, '0')
     }
 }

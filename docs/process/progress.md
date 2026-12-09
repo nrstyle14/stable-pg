@@ -13,7 +13,7 @@
 | WP-06 | Outbox 릴레이와 컨슈머 기반 | 1 | 완료 | TC-EVT-01\~05. 7일 지난 outbox 행 정리(설계 7.3의 5단계)는 미구현 |
 | WP-07 | 블록 스캐너 | 1 | 완료 | TC-CHN-01\~03, 07, 16. TC-CHN-04는 스캐너 부분(ORPHANED·transfer.orphaned·커서 이동)을 여기서, 결제 REQUESTED 복구를 WP-08에서 확인 |
 | WP-08 | 입금 매칭과 승인 | 1 | 완료 | TC-PAY-07\~11, 15, TC-CHN-04(결제 복구 부분), 05, TC-EVT-03. 요구사항 3.1·설계 8.2에 APPROVED→REQUESTED 전이 추가(지시에 따름) |
-| WP-09 | 수집 컨트랙트와 EIP-7702 수집 | 1 | 예정 | |
+| WP-09 | 수집 컨트랙트와 EIP-7702 수집 | 1 | 완료 | TC-CHN-10\~12. TC-CHN-11은 forge 테스트와 체인 테스트 둘 다. 설계 5.2(SWEEP\_CONFIRMED 금액 S)·7.4(sweep-requester가 stablepg.recon도 구독)를 지시에 따라 수정 |
 | WP-10 | 출금 워커 | 1 | 예정 | |
 | WP-11 | 환불 | 1 | 예정 | |
 | WP-12 | 배치 기반과 결제 만료 Job | 1 | 예정 | |

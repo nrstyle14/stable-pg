@@ -28,7 +28,7 @@ object Journals {
         }
     }
 
-    /** 수집 확정. 차변 CUSTODY_VAULT A, 대변 CUSTODY_DEPOSIT A. */
+    /** 수집 확정. 차변 CUSTODY_VAULT S, 대변 CUSTODY_DEPOSIT S. S는 확정된 수집 전송액이다(설계 5.2). */
     fun sweepConfirmed(sweepId: Long, sweptAmount: BigInteger): Journal =
         journal(JournalType.SWEEP_CONFIRMED, sweepId) {
             debit(CUSTODY_VAULT, sweptAmount)

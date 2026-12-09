@@ -26,7 +26,6 @@ class BlockScannerChainTest : ChainTestSupport() {
     @Autowired lateinit var jdbc: JdbcTemplate
 
     private lateinit var merchant: MerchantView
-    private val vault = "0x00000000000000000000000000000000000000aa"
     private val amount = BigInteger.valueOf(25_000_000)
 
     @BeforeEach

@@ -30,7 +30,9 @@ dependencies {
     implementation("org.flywaydb:flyway-mysql")
     implementation("org.springframework.kafka:spring-kafka")
     // 입금 주소 파생(BIP-32 공개키 파생, secp256k1, Keccak-256)
-    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    // EIP-7702 위임 서명과 타입 4 트랜잭션 인코딩(설계 8.4)
+    implementation("org.web3j:crypto:6.1.0")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

@@ -33,7 +33,7 @@ data class TransferLog(
 /** 모든 엔드포인트에서 재시도를 다 써도 실패한 RPC 호출. */
 class ChainRpcException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
-/** 스캐너가 쓰는 체인 조회 인터페이스(WP-07). 구현은 재시도와 보조 엔드포인트 전환을 맡는다. */
+/** 스캐너(WP-07)와 수집 워커(WP-09)가 쓰는 체인 RPC 인터페이스. 구현은 재시도와 보조 엔드포인트 전환을 맡는다. */
 interface ChainRpcClient {
     fun blockNumber(): Long
 
@@ -42,7 +42,33 @@ interface ChainRpcClient {
 
     /** token 컨트랙트의 Transfer 로그를 [fromBlock, toBlock] 구간에서 조회한다. */
     fun transferLogs(token: String, fromBlock: Long, toBlock: Long): List<TransferLog>
+
+    // 아래는 수집 워커(WP-09)가 쓴다.
+
+    /** 주소의 코드. 코드가 없으면 "0x". 소문자다. EIP-7702 위임 주소는 0xef0100 뒤에 위임 대상 주소가 붙는다. */
+    fun code(address: String): String
+
+    /** 주소의 nonce. pending이면 멤풀에 있는 트랜잭션까지 센다. */
+    fun transactionCount(address: String, pending: Boolean): BigInteger
+
+    /** owner의 ERC-20 잔액(최신 블록). */
+    fun tokenBalance(token: String, owner: String): BigInteger
+
+    /** EIP-1559 수수료 추정값. */
+    fun gasFees(): GasFees
+
+    /** 서명된 트랜잭션을 보낸다. 노드가 거부하면 [ChainRpcException]을 던진다. */
+    fun sendRawTransaction(rawTransaction: String)
+
+    /** 노드가 이 트랜잭션을 알고 있는지(멤풀이나 블록에 있는지). */
+    fun transactionKnown(txHash: String): Boolean
+
+    /** 영수증의 성공 여부. 아직 블록에 들어가지 않았으면 null. */
+    fun receiptSucceeded(txHash: String): Boolean?
 }
+
+/** EIP-1559 수수료. 단위는 wei다. */
+data class GasFees(val maxPriorityFeePerGas: BigInteger, val maxFeePerGas: BigInteger)
 
 /**
  * 재시도 규칙(설계 8.6, CHN-05).
@@ -104,6 +130,36 @@ class JsonRpcChainClient(
             "topics" to listOf(TRANSFER_TOPIC),
         )
         return call("eth_getLogs", listOf(filter)).mapNotNull(::parseTransfer)
+    }
+
+    override fun code(address: String): String = call("eth_getCode", listOf(address.lowercase(), "latest")).asText().lowercase()
+
+    override fun transactionCount(address: String, pending: Boolean): BigInteger =
+        hexToBig(call("eth_getTransactionCount", listOf(address.lowercase(), if (pending) "pending" else "latest")).asText())
+
+    override fun tokenBalance(token: String, owner: String): BigInteger {
+        val data = BALANCE_OF_SELECTOR + owner.lowercase().removePrefix("0x").padStart(64, '0')
+        val result = call("eth_call", listOf(mapOf("to" to token.lowercase(), "data" to data), "latest")).asText().removePrefix("0x")
+        return if (result.isEmpty()) BigInteger.ZERO else BigInteger(result, 16)
+    }
+
+    /** 최대 수수료는 최신 블록 기본 수수료의 두 배에 우선 수수료를 더한 값이다. 기본 수수료가 두 배로 올라도 블록에 들어간다. */
+    override fun gasFees(): GasFees {
+        val priority = hexToBig(call("eth_maxPriorityFeePerGas", emptyList<Any>()).asText())
+        val baseFee = call("eth_getBlockByNumber", listOf("latest", false))["baseFeePerGas"]?.asText()?.let(::hexToBig) ?: BigInteger.ZERO
+        return GasFees(priority, baseFee.shiftLeft(1) + priority)
+    }
+
+    override fun sendRawTransaction(rawTransaction: String) {
+        call("eth_sendRawTransaction", listOf(rawTransaction))
+    }
+
+    override fun transactionKnown(txHash: String): Boolean = !call("eth_getTransactionByHash", listOf(txHash.lowercase())).isNull
+
+    override fun receiptSucceeded(txHash: String): Boolean? {
+        val receipt = call("eth_getTransactionReceipt", listOf(txHash.lowercase()))
+        if (receipt.isNull) return null
+        return receipt["status"]?.asText() == "0x1"
     }
 
     private fun parseTransfer(node: JsonNode): TransferLog? {
@@ -177,6 +233,11 @@ class JsonRpcChainClient(
         fun toHex(n: Long): String = "0x" + java.lang.Long.toHexString(n)
 
         fun hexToLong(hex: String): Long = java.lang.Long.parseLong(hex.removePrefix("0x"), 16)
+
+        fun hexToBig(hex: String): BigInteger = hex.removePrefix("0x").let { if (it.isEmpty()) BigInteger.ZERO else BigInteger(it, 16) }
+
+        /** balanceOf(address) */
+        private const val BALANCE_OF_SELECTOR = "0x70a08231"
 
         private fun topicToAddress(topic: String): String = "0x" + topic.removePrefix("0x").takeLast(40).lowercase()
     }

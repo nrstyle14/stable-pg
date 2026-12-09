@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import io.stablepg.common.Ulid
 import io.stablepg.common.config.StablePgProperties
+import io.stablepg.chain.sweep.SweepService
 import io.stablepg.event.EventRecorder
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.NewMerchant
@@ -29,6 +30,7 @@ class RpcFailoverIntegrationTest : ChainTestSupport() {
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired internal lateinit var store: ScanStore
     @Autowired lateinit var addresses: DepositAddressDirectory
+    @Autowired lateinit var sweeps: SweepService
     @Autowired lateinit var events: EventRecorder
     @Autowired lateinit var lag: ScanLagMonitor
     @Autowired lateinit var properties: StablePgProperties
@@ -49,7 +51,7 @@ class RpcFailoverIntegrationTest : ChainTestSupport() {
         val primaryHits = AtomicInteger()
         val primary = stub(primaryHits, 500, """{"error":"down"}""")
         val client = JsonRpcChainClient(listOf(primary, anvil.rpcUrl), mapper, fastPolicy)
-        val scanner = BlockScanner(client, store, addresses, events, lag, properties, clock, transactionManager)
+        val scanner = BlockScanner(client, store, addresses, sweeps, events, lag, properties, clock, transactionManager)
 
         assertThat(client.blockNumber()).isEqualTo(anvil.blockNumber())
         assertThat(primaryHits.get()).isEqualTo(3)
