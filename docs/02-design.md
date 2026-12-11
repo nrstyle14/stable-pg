@@ -190,9 +190,12 @@ POST /api/v1/payments/{paymentKey}/refunds
   "paymentKey": "01JE8Z6Q3W9M4T7X2K5N8R1VBC",
   "amount": "10000000",
   "status": "SENDING",
+  "reason": "부분 취소",
   "txHash": null
 }
 ```
+
+reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱등키에 reason이 다르면 다른 요청으로 본다.
 
 통제 대상 환불(PAY-10)은 status가 PENDING\_APPROVAL로 반환되고, 승인자 승인 후 SENDING으로 바뀐다.
 

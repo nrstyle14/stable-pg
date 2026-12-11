@@ -69,7 +69,8 @@ internal class Payment(
     var feeAmount: BigInteger = BigInteger.ZERO
 
     @Convert(converter = BigIntegerConverter::class)
-    @Column(name = "refund_reserved", nullable = false)
+    // 환불 한도는 조건부 갱신 한 문장으로만 바꾼다(설계 10장). 엔티티 저장이 예약액을 덮어쓰지 않게 갱신에서 뺀다.
+    @Column(name = "refund_reserved", nullable = false, updatable = false)
     var refundReserved: BigInteger = BigInteger.ZERO
 
     @Column(name = "approved_at")

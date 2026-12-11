@@ -22,12 +22,12 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
     private val schema = "test"
 
     @Test
-    fun `마이그레이션 6개가 모두 성공으로 기록된다`() {
+    fun `마이그레이션 7개가 모두 성공으로 기록된다`() {
         val rows = jdbc.queryForList(
             "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
         )
 
-        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6")
+        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7")
         assertThat(rows.map { it["success"] }).containsOnly(true)
     }
 

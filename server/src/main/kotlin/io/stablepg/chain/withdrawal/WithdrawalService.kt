@@ -1,5 +1,7 @@
 package io.stablepg.chain.withdrawal
 
+import io.stablepg.common.config.StablePgProperties
+import io.stablepg.payment.DepositAddressDirectory
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.JdbcTemplate
@@ -74,14 +76,30 @@ interface WithdrawalService {
      * 출금을 REQUESTED로 만든다. 호출자의 트랜잭션 안에서 부른다.
      * 같은 (원천, 원천 ID)의 출금이 이미 있으면 새로 만들지 않고 기존 행을 돌려준다(CHN-06).
      * 원천 처리기가 없는 원천은 받지 않는다. 확정 시 알릴 곳이 없기 때문이다.
+     * 받을 수 없는 주소면 [InvalidWithdrawalAddressException]을 던진다([checkDestination]).
      */
     fun request(source: WithdrawalSource, sourceId: Long, toAddress: String, amount: BigInteger): WithdrawalView
+
+    /**
+     * 출금 받는 주소로 쓸 수 있는지 확인하고 소문자로 돌려준다. 형식이 틀렸거나 플랫폼 주소(입금 주소, 수탁 지갑,
+     * 토큰 컨트랙트, 수집 컨트랙트, 0 주소)면 [InvalidWithdrawalAddressException]을 던진다.
+     * 플랫폼 주소로 보낸 출금은 스캐너가 입금이나 수집으로 분류해 원장을 어지럽히기 때문이다.
+     */
+    fun checkDestination(toAddress: String): String
+
+    /** 원천의 출금. 없으면 null. */
+    fun find(source: WithdrawalSource, sourceId: Long): WithdrawalView?
 }
+
+/** 출금 받는 주소로 쓸 수 없는 주소. */
+class InvalidWithdrawalAddressException(message: String) : IllegalArgumentException(message)
 
 @Service
 internal class DefaultWithdrawalService(
     private val store: WithdrawalStore,
     handlers: List<WithdrawalSourceHandler>,
+    private val depositAddresses: DepositAddressDirectory,
+    private val properties: StablePgProperties,
 ) : WithdrawalService {
     private val log = LoggerFactory.getLogger(javaClass)
     private val sources: Set<WithdrawalSource> = handlers.map { it.source }.toSet()
@@ -90,8 +108,7 @@ internal class DefaultWithdrawalService(
     override fun request(source: WithdrawalSource, sourceId: Long, toAddress: String, amount: BigInteger): WithdrawalView {
         require(source in sources) { "출금 원천 처리기가 없는 원천입니다: $source" }
         require(amount.signum() > 0) { "출금액은 0보다 커야 합니다" }
-        val to = toAddress.lowercase()
-        require(ADDRESS.matches(to)) { "출금 주소가 올바르지 않습니다" }
+        val to = checkDestination(toAddress)
         val existing = try {
             return store.find(store.insert(source, sourceId, to, amount))!!
         } catch (e: DuplicateKeyException) {
@@ -104,8 +121,26 @@ internal class DefaultWithdrawalService(
         return existing
     }
 
+    override fun checkDestination(toAddress: String): String {
+        val to = toAddress.lowercase()
+        if (!ADDRESS.matches(to)) throw InvalidWithdrawalAddressException("출금 주소 형식이 올바르지 않습니다")
+        val platform = setOf(
+            ZERO_ADDRESS,
+            properties.vault.normalizedAddress,
+            properties.token.normalizedAddress,
+            properties.sweep.normalizedDelegateAddress,
+        )
+        if (to in platform || depositAddresses.filterDepositAddresses(listOf(to)).isNotEmpty()) {
+            throw InvalidWithdrawalAddressException("플랫폼 주소로는 출금할 수 없습니다")
+        }
+        return to
+    }
+
+    override fun find(source: WithdrawalSource, sourceId: Long): WithdrawalView? = store.findBySource(source, sourceId)
+
     companion object {
         private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
+        private const val ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
     }
 }
 

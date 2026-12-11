@@ -80,6 +80,7 @@ erDiagram
         DECIMAL(38) amount
         DECIMAL(38) fee_refund
         CHAR(42) to_address
+        VARCHAR(200) reason "NULL 허용"
         VARCHAR(20) status
         VARCHAR(64) idempotency_key
         VARCHAR(50) requested_by
@@ -491,6 +492,7 @@ CREATE TABLE refund (
   amount           DECIMAL(38,0) NOT NULL,
   fee_refund       DECIMAL(38,0) NOT NULL,       -- 환급할 수수료
   to_address       CHAR(42) NOT NULL,
+  reason           VARCHAR(200),                 -- 가맹점이 보낸 환불 사유. 선택값
   status           VARCHAR(20) NOT NULL,         -- REQUESTED, PENDING_APPROVAL, SENDING, COMPLETED, FAILED, REJECTED
   idempotency_key  VARCHAR(64) NOT NULL,
   requested_by     VARCHAR(50) NOT NULL,

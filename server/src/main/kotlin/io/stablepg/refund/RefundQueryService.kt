@@ -18,8 +18,8 @@ data class RefundSummary(
 )
 
 /**
- * 환불 패키지의 조회용 공개 서비스. 환불 생성과 상태 변경은 WP-11에서 만든다.
- * 지금은 결제 조회가 환불 내역을 담을 수 있도록 refund 테이블을 읽기만 한다.
+ * 환불 패키지의 조회용 공개 서비스. 결제 조회가 환불 내역을 담을 때 쓴다.
+ * 환불 접수와 상태 변경은 [RefundService]와 [RefundWithdrawalHandler]가 한다.
  */
 interface RefundQueryService {
     /** 결제의 환불 내역. 오래된 것부터 돌려준다. */
