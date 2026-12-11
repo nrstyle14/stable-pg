@@ -1,0 +1,217 @@
+package io.stablepg.chain.withdrawal
+
+import org.slf4j.LoggerFactory
+import org.springframework.dao.DuplicateKeyException
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.support.GeneratedKeyHolder
+import org.springframework.stereotype.Component
+import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
+import org.springframework.transaction.annotation.Transactional
+import java.math.BigInteger
+import java.sql.Statement
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+
+/** 출금의 원천(withdrawal.source_type). */
+enum class WithdrawalSource { REFUND, SETTLEMENT }
+
+/**
+ * 출금 상태(CHN-06). 전이는 이 표로만 한다.
+ *
+ * - REQUESTED → SIGNED: nonce를 배정하고 서명한 트랜잭션을 저장했다.
+ * - SIGNED → SENT: 노드에 보냈다.
+ * - SIGNED·SENT → CONFIRMED: 스캐너가 WITHDRAWAL 전송을 확정했다. 보낸 뒤 SENT로 바꾸기 전에 중단됐으면 SIGNED에서 바로 온다.
+ * - SIGNED·SENT → FAILED: 실패 영수증이 컨펌 수만큼 쌓였다.
+ */
+enum class WithdrawalStatus {
+    REQUESTED, SIGNED, SENT, CONFIRMED, FAILED;
+
+    fun canTransitionTo(to: WithdrawalStatus): Boolean = to in TRANSITIONS.getValue(this)
+
+    companion object {
+        private val TRANSITIONS: Map<WithdrawalStatus, Set<WithdrawalStatus>> = mapOf(
+            REQUESTED to setOf(SIGNED),
+            SIGNED to setOf(SENT, CONFIRMED, FAILED),
+            SENT to setOf(CONFIRMED, FAILED),
+            CONFIRMED to emptySet(),
+            FAILED to emptySet(),
+        )
+    }
+}
+
+/** 출금 한 건. 주소와 해시는 소문자다. */
+data class WithdrawalView(
+    val id: Long,
+    val source: WithdrawalSource,
+    val sourceId: Long,
+    val toAddress: String,
+    val amount: BigInteger,
+    val nonce: Long?,
+    val txHash: String?,
+    val status: WithdrawalStatus,
+)
+
+/**
+ * 출금 완료·실패를 원천 도메인(환불, 정산)에 알리는 인터페이스. 원천 도메인이 구현해 빈으로 등록한다.
+ * 출금 상태 변경과 같은 트랜잭션에서 불리므로, 원천의 상태 변경과 분개(REFUND_COMPLETED, PAYOUT_FAILED 등)를
+ * 여기서 기록하면 출금 상태와 함께 커밋되거나 함께 되돌려진다. RPC, Kafka, HTTP를 부르지 않는다.
+ */
+interface WithdrawalSourceHandler {
+    val source: WithdrawalSource
+
+    fun onCompleted(withdrawal: WithdrawalView)
+
+    fun onFailed(withdrawal: WithdrawalView)
+}
+
+/** 출금 생성 공개 서비스(설계 8.5 1단계). 환불 접수와 정산 확정이 쓴다. */
+interface WithdrawalService {
+    /**
+     * 출금을 REQUESTED로 만든다. 호출자의 트랜잭션 안에서 부른다.
+     * 같은 (원천, 원천 ID)의 출금이 이미 있으면 새로 만들지 않고 기존 행을 돌려준다(CHN-06).
+     * 원천 처리기가 없는 원천은 받지 않는다. 확정 시 알릴 곳이 없기 때문이다.
+     */
+    fun request(source: WithdrawalSource, sourceId: Long, toAddress: String, amount: BigInteger): WithdrawalView
+}
+
+@Service
+internal class DefaultWithdrawalService(
+    private val store: WithdrawalStore,
+    handlers: List<WithdrawalSourceHandler>,
+) : WithdrawalService {
+    private val log = LoggerFactory.getLogger(javaClass)
+    private val sources: Set<WithdrawalSource> = handlers.map { it.source }.toSet()
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    override fun request(source: WithdrawalSource, sourceId: Long, toAddress: String, amount: BigInteger): WithdrawalView {
+        require(source in sources) { "출금 원천 처리기가 없는 원천입니다: $source" }
+        require(amount.signum() > 0) { "출금액은 0보다 커야 합니다" }
+        val to = toAddress.lowercase()
+        require(ADDRESS.matches(to)) { "출금 주소가 올바르지 않습니다" }
+        val existing = try {
+            return store.find(store.insert(source, sourceId, to, amount))!!
+        } catch (e: DuplicateKeyException) {
+            // 반복 읽기 격리 수준의 스냅샷에는 방금 커밋된 행이 없을 수 있어 잠금 읽기로 최신 행을 본다.
+            store.findBySourceForShare(source, sourceId)!!
+        }
+        if (existing.toAddress != to || existing.amount != amount) {
+            log.warn("같은 원천의 출금이 이미 있어 기존 출금을 돌려줍니다. 요청 값이 다릅니다: withdrawalId={} source={} sourceId={}", existing.id, source, sourceId)
+        }
+        return existing
+    }
+
+    companion object {
+        private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
+    }
+}
+
+/** 원천별 처리기 모음. 원천 하나에 처리기는 하나다. */
+@Component
+internal class WithdrawalSourceHandlers(handlers: List<WithdrawalSourceHandler>) {
+    private val bySource: Map<WithdrawalSource, WithdrawalSourceHandler> = handlers.groupBy { it.source }.mapValues { (source, list) ->
+        check(list.size == 1) { "출금 원천 $source 의 처리기가 ${list.size}개입니다" }
+        list.single()
+    }
+
+    fun of(source: WithdrawalSource): WithdrawalSourceHandler =
+        bySource[source] ?: throw IllegalStateException("출금 원천 처리기가 없습니다: $source")
+}
+
+@Component
+internal class WithdrawalStore(private val jdbc: JdbcTemplate, private val clock: Clock) {
+
+    fun insert(source: WithdrawalSource, sourceId: Long, toAddress: String, amount: BigInteger): Long {
+        val now = now()
+        val keys = GeneratedKeyHolder()
+        jdbc.update({ c ->
+            c.prepareStatement(
+                "INSERT INTO withdrawal (source_type, source_id, to_address, amount, status, attempt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+                Statement.RETURN_GENERATED_KEYS,
+            ).apply {
+                setString(1, source.name)
+                setLong(2, sourceId)
+                setString(3, toAddress)
+                setBigDecimal(4, amount.toBigDecimal())
+                setString(5, WithdrawalStatus.REQUESTED.name)
+                setObject(6, now)
+                setObject(7, now)
+            }
+        }, keys)
+        return keys.key!!.toLong()
+    }
+
+    fun find(id: Long): WithdrawalView? = jdbc.query("$SELECT WHERE id = ?", ::map, id).firstOrNull()
+
+    fun lock(id: Long): WithdrawalView? = jdbc.query("$SELECT WHERE id = ? FOR UPDATE", ::map, id).firstOrNull()
+
+    /** uk_withdrawal_source를 탄다. */
+    fun findBySource(source: WithdrawalSource, sourceId: Long): WithdrawalView? =
+        jdbc.query("$SELECT WHERE source_type = ? AND source_id = ?", ::map, source.name, sourceId).firstOrNull()
+
+    fun findBySourceForShare(source: WithdrawalSource, sourceId: Long): WithdrawalView? =
+        jdbc.query("$SELECT WHERE source_type = ? AND source_id = ? FOR SHARE", ::map, source.name, sourceId).firstOrNull()
+
+    /** ix_withdrawal_status를 탄다. */
+    fun findByStatus(status: WithdrawalStatus, limit: Int): List<WithdrawalView> =
+        jdbc.query("$SELECT WHERE status = ? ORDER BY id LIMIT ?", ::map, status.name, limit)
+
+    fun rawTransaction(id: Long): String? = jdbc.queryForObject("SELECT raw_tx FROM withdrawal WHERE id = ?", String::class.java, id)
+
+    /**
+     * 서명했지만 아직 블록에 들어가지 않은 출금의 합계. 수탁 지갑 잔액에서 미리 빼 둔다.
+     * nonce는 차례대로 쓰이므로 [minedNonce](수탁 지갑의 latest nonce) 이상인 출금만 아직 블록에 없다.
+     * 이미 블록에 들어간 출금은 온체인 잔액에 반영됐으므로 빼지 않는다.
+     */
+    fun unminedAmount(minedNonce: Long): BigInteger = jdbc.queryForObject(
+        "SELECT COALESCE(SUM(amount), 0) FROM withdrawal WHERE status IN ('SIGNED', 'SENT') AND nonce >= ?",
+        java.math.BigDecimal::class.java,
+        minedNonce,
+    )!!.toBigIntegerExact()
+
+    /** 서명했지만 확정되지 않은 출금 중 가장 큰 nonce. 없으면 null. */
+    fun maxInFlightNonce(): Long? = jdbc.query(
+        "SELECT MAX(nonce) FROM withdrawal WHERE status IN ('SIGNED', 'SENT')",
+        { rs, _ -> rs.getLong(1).takeUnless { rs.wasNull() } },
+    ).firstOrNull()
+
+    fun markSigned(id: Long, nonce: Long, rawTx: String, txHash: String): Boolean = transition(
+        id, WithdrawalStatus.REQUESTED, WithdrawalStatus.SIGNED,
+        "nonce = ?, raw_tx = ?, tx_hash = ?", nonce, rawTx, txHash,
+    )
+
+    fun markSent(id: Long): Boolean = transition(id, WithdrawalStatus.SIGNED, WithdrawalStatus.SENT, "attempt = attempt + 1")
+
+    fun countAttempt(id: Long) {
+        jdbc.update("UPDATE withdrawal SET attempt = attempt + 1, updated_at = ? WHERE id = ?", now(), id)
+    }
+
+    fun changeStatus(id: Long, from: WithdrawalStatus, to: WithdrawalStatus): Boolean = transition(id, from, to, null)
+
+    /** 조건부 상태 변경. 영향 행이 0이면 다른 처리가 먼저 바꾼 것이다. */
+    private fun transition(id: Long, from: WithdrawalStatus, to: WithdrawalStatus, extraSet: String?, vararg extra: Any): Boolean {
+        check(from.canTransitionTo(to)) { "출금 상태를 $from 에서 $to (으)로 바꿀 수 없습니다" }
+        val set = listOfNotNull("status = ?", "updated_at = ?", extraSet).joinToString(", ")
+        return jdbc.update("UPDATE withdrawal SET $set WHERE id = ? AND status = ?", to.name, now(), *extra, id, from.name) == 1
+    }
+
+    private fun map(rs: java.sql.ResultSet, @Suppress("UNUSED_PARAMETER") row: Int) = WithdrawalView(
+        id = rs.getLong("id"),
+        source = WithdrawalSource.valueOf(rs.getString("source_type")),
+        sourceId = rs.getLong("source_id"),
+        toAddress = rs.getString("to_address"),
+        amount = rs.getBigDecimal("amount").toBigIntegerExact(),
+        nonce = rs.getLong("nonce").takeUnless { rs.wasNull() },
+        txHash = rs.getString("tx_hash"),
+        status = WithdrawalStatus.valueOf(rs.getString("status")),
+    )
+
+    private fun now(): LocalDateTime = LocalDateTime.ofInstant(Instant.now(clock).truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC)
+
+    companion object {
+        private const val SELECT = "SELECT id, source_type, source_id, to_address, amount, nonce, tx_hash, status FROM withdrawal"
+    }
+}

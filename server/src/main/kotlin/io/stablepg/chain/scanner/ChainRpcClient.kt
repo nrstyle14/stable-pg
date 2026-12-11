@@ -31,7 +31,13 @@ data class TransferLog(
 )
 
 /** 모든 엔드포인트에서 재시도를 다 써도 실패한 RPC 호출. */
-class ChainRpcException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+open class ChainRpcException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/** 노드가 응답했지만 요청을 거부했다(JSON-RPC error). 엔드포인트 장애가 아니다. */
+class ChainRpcRejectedException(message: String) : ChainRpcException(message)
+
+/** 트랜잭션 영수증 중 워커가 쓰는 값. */
+data class TxReceipt(val succeeded: Boolean, val blockNumber: Long)
 
 /** 스캐너(WP-07)와 수집 워커(WP-09)가 쓰는 체인 RPC 인터페이스. 구현은 재시도와 보조 엔드포인트 전환을 맡는다. */
 interface ChainRpcClient {
@@ -57,14 +63,23 @@ interface ChainRpcClient {
     /** EIP-1559 수수료 추정값. */
     fun gasFees(): GasFees
 
-    /** 서명된 트랜잭션을 보낸다. 노드가 거부하면 [ChainRpcException]을 던진다. */
+    /**
+     * 서명된 트랜잭션을 보낸다. 노드가 거부하면 재시도하지 않고 [ChainRpcRejectedException]을 던진다.
+     * 이미 받은 트랜잭션이거나 nonce가 지난 경우도 거부로 오므로, 호출자는 [transactionKnown]으로 확인한다.
+     */
     fun sendRawTransaction(rawTransaction: String)
+
+    /** from이 to에 data를 보낼 때의 가스 추정값. 실행이 되돌려지면 재시도하지 않고 [ChainRpcRejectedException]을 던진다. */
+    fun estimateGas(from: String, to: String, data: String): BigInteger
 
     /** 노드가 이 트랜잭션을 알고 있는지(멤풀이나 블록에 있는지). */
     fun transactionKnown(txHash: String): Boolean
 
     /** 영수증의 성공 여부. 아직 블록에 들어가지 않았으면 null. */
-    fun receiptSucceeded(txHash: String): Boolean?
+    fun receiptSucceeded(txHash: String): Boolean? = receipt(txHash)?.succeeded
+
+    /** 영수증. 아직 블록에 들어가지 않았으면 null. */
+    fun receipt(txHash: String): TxReceipt?
 }
 
 /** EIP-1559 수수료. 단위는 wei다. */
@@ -151,15 +166,18 @@ class JsonRpcChainClient(
     }
 
     override fun sendRawTransaction(rawTransaction: String) {
-        call("eth_sendRawTransaction", listOf(rawTransaction))
+        call("eth_sendRawTransaction", listOf(rawTransaction), retryOnRejection = false)
     }
+
+    override fun estimateGas(from: String, to: String, data: String): BigInteger =
+        hexToBig(call("eth_estimateGas", listOf(mapOf("from" to from.lowercase(), "to" to to.lowercase(), "data" to data)), retryOnRejection = false).asText())
 
     override fun transactionKnown(txHash: String): Boolean = !call("eth_getTransactionByHash", listOf(txHash.lowercase())).isNull
 
-    override fun receiptSucceeded(txHash: String): Boolean? {
+    override fun receipt(txHash: String): TxReceipt? {
         val receipt = call("eth_getTransactionReceipt", listOf(txHash.lowercase()))
         if (receipt.isNull) return null
-        return receipt["status"]?.asText() == "0x1"
+        return TxReceipt(receipt["status"]?.asText() == "0x1", hexToLong(receipt["blockNumber"].asText()))
     }
 
     private fun parseTransfer(node: JsonNode): TransferLog? {
@@ -180,7 +198,11 @@ class JsonRpcChainClient(
         )
     }
 
-    private fun call(method: String, params: List<Any>): JsonNode {
+    /**
+     * [retryOnRejection]이 false면 노드의 거부 응답(JSON-RPC error)은 재시도하지 않고 바로 던지며,
+     * 엔드포인트 장애로 세지도 않는다. 트랜잭션 전송처럼 다시 보내도 결과가 같은 거부에 쓴다.
+     */
+    private fun call(method: String, params: List<Any>, retryOnRejection: Boolean = true): JsonNode {
         var backoff = policy.initialBackoff
         var lastError: Exception? = null
         repeat(policy.maxAttempts) { attempt ->
@@ -189,18 +211,21 @@ class JsonRpcChainClient(
                 val result = send(endpoints[index], method, params)
                 consecutiveFailures.set(0)
                 return result
+            } catch (e: ChainRpcRejectedException) {
+                if (!retryOnRejection) {
+                    consecutiveFailures.set(0)
+                    throw e
+                }
+                lastError = e
+                onFailure(index, method, attempt, e)
+                if (attempt + 1 < policy.maxAttempts) {
+                    Thread.sleep(backoff.toMillis())
+                    backoff = minOf(backoff.multipliedBy(2), policy.maxBackoff)
+                }
             } catch (e: Exception) {
                 if (e is InterruptedException) Thread.currentThread().interrupt()
                 lastError = e
-                val failures = consecutiveFailures.incrementAndGet()
-                log.warn("RPC 호출 실패: endpoint={} method={} attempt={} cause={}", label(index), method, attempt + 1, e.javaClass.simpleName)
-                if (failures >= policy.switchAfterFailures && endpoints.size > 1) {
-                    val next = (index + 1) % endpoints.size
-                    if (current.compareAndSet(index, next)) {
-                        consecutiveFailures.set(0)
-                        log.warn("RPC 엔드포인트 전환: {} -> {}", label(index), label(next))
-                    }
-                }
+                onFailure(index, method, attempt, e)
                 if (attempt + 1 < policy.maxAttempts) {
                     Thread.sleep(backoff.toMillis())
                     backoff = minOf(backoff.multipliedBy(2), policy.maxBackoff)
@@ -208,6 +233,18 @@ class JsonRpcChainClient(
             }
         }
         throw ChainRpcException("RPC 호출이 ${policy.maxAttempts}회 실패했습니다: $method", lastError)
+    }
+
+    private fun onFailure(index: Int, method: String, attempt: Int, e: Exception) {
+        val failures = consecutiveFailures.incrementAndGet()
+        log.warn("RPC 호출 실패: endpoint={} method={} attempt={} cause={}", label(index), method, attempt + 1, e.javaClass.simpleName)
+        if (failures >= policy.switchAfterFailures && endpoints.size > 1) {
+            val next = (index + 1) % endpoints.size
+            if (current.compareAndSet(index, next)) {
+                consecutiveFailures.set(0)
+                log.warn("RPC 엔드포인트 전환: {} -> {}", label(index), label(next))
+            }
+        }
     }
 
     private fun send(url: String, method: String, params: List<Any>): JsonNode {
@@ -220,7 +257,7 @@ class JsonRpcChainClient(
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) throw ChainRpcException("HTTP ${response.statusCode()}")
         val json = mapper.readTree(response.body())
-        json["error"]?.takeIf { !it.isNull }?.let { throw ChainRpcException("JSON-RPC 오류 ${it["code"]}: ${it["message"]?.asText()}") }
+        json["error"]?.takeIf { !it.isNull }?.let { throw ChainRpcRejectedException("JSON-RPC 오류 ${it["code"]}: ${it["message"]?.asText()}") }
         return json["result"] ?: throw ChainRpcException("result가 없는 응답")
     }
 

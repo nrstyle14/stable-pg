@@ -5,8 +5,11 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 
+/** 확정된 전송 중 출금 워커가 대조하는 값. 주소는 소문자다. */
+data class ConfirmedTransfer(val transferId: Long, val toAddress: String, val amount: java.math.BigInteger)
+
 /**
- * chain_transfer와 결제의 매칭 연결을 다루는 공개 서비스. payment-matcher가 쓴다.
+ * chain_transfer를 다루는 공개 서비스. payment-matcher가 결제 매칭 연결에, 출금 워커가 출금 확정 확인에 쓴다.
  * chain_transfer.payment_id는 그 전송으로 입금이 감지·승인된 결제를 가리킨다.
  * 불일치로 처리한 입금은 연결하지 않고 불일치 행(chain_transfer_id)으로 추적한다.
  */
@@ -22,6 +25,9 @@ interface ChainTransferService {
 
     /** 이 결제에 연결된 경우에만 연결을 끊는다. 끊었으면 true. */
     fun unlinkPayment(transferId: Long, paymentId: Long): Boolean
+
+    /** 이 트랜잭션의 CONFIRMED 상태 WITHDRAWAL 전송. 없으면 null. 한 트랜잭션에 여러 건이면 예외를 던진다. */
+    fun confirmedWithdrawal(txHash: String): ConfirmedTransfer?
 }
 
 @Service
@@ -47,4 +53,15 @@ internal class JdbcChainTransferService(private val jdbc: JdbcTemplate) : ChainT
     @Transactional(propagation = Propagation.MANDATORY)
     override fun unlinkPayment(transferId: Long, paymentId: Long): Boolean =
         jdbc.update("UPDATE chain_transfer SET payment_id = NULL WHERE id = ? AND payment_id = ?", transferId, paymentId) == 1
+
+    // uk_transfer_log(tx_hash, log_index)의 앞부분을 탄다.
+    override fun confirmedWithdrawal(txHash: String): ConfirmedTransfer? {
+        val rows = jdbc.query(
+            "SELECT id, to_address, amount FROM chain_transfer WHERE tx_hash = ? AND direction = 'WITHDRAWAL' AND status = 'CONFIRMED'",
+            { rs, _ -> ConfirmedTransfer(rs.getLong("id"), rs.getString("to_address").lowercase(), rs.getBigDecimal("amount").toBigIntegerExact()) },
+            txHash.lowercase(),
+        )
+        check(rows.size <= 1) { "한 출금 트랜잭션에 WITHDRAWAL 전송이 여러 건입니다: $txHash" }
+        return rows.firstOrNull()
+    }
 }

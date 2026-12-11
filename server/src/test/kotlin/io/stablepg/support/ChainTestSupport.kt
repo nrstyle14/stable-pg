@@ -4,8 +4,8 @@ import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.admin.AdminClientConfig
 import org.apache.kafka.clients.admin.OffsetSpec
 import org.apache.kafka.common.TopicPartition
+import org.springframework.context.annotation.Import
 import org.springframework.test.context.DynamicPropertyRegistry
-import org.web3j.crypto.Keys
 import java.time.Duration
 import org.springframework.test.context.DynamicPropertySource
 
@@ -13,8 +13,10 @@ import org.springframework.test.context.DynamicPropertySource
  * 체인 테스트 기반. 로컬 EVM 노드(anvil)를 띄우고 테스트용 ERC-20을 배포한 뒤,
  * 애플리케이션의 RPC 엔드포인트와 토큰 주소를 그 노드로 바꾼다.
  * 컨펌 수는 3, 한 번에 읽는 블록 수는 5로 줄여 여러 구간에 걸친 수집도 확인한다.
- * 수집 컨트랙트도 배포하고 릴레이어에 가스비용 ETH를 넣는다.
+ * 수집 컨트랙트도 배포하고 릴레이어와 수탁 지갑에 가스비용 ETH를 넣는다.
+ * 출금 원천 처리기는 테스트용 [TestWithdrawalSourceHandler]를 쓴다. 모든 체인 테스트가 같은 컨텍스트를 쓰도록 여기서 등록한다.
  */
+@Import(TestWithdrawalSourceHandler::class)
 abstract class ChainTestSupport : IntegrationTestSupport() {
     companion object {
         const val CONFIRMATIONS = 3
@@ -27,8 +29,8 @@ abstract class ChainTestSupport : IntegrationTestSupport() {
             ChainTestSupport::class.java.getResource("/chain/TestToken.bin")!!.readText(),
         )
 
-        /** 체인 테스트의 수탁 지갑. 개인키가 없는 무작위 주소다. */
-        val vault: String = "0x" + Keys.getAddress(Keys.createEcKeyPair()).lowercase()
+        /** 체인 테스트의 수탁 지갑. 키는 [TestKeys]가 실행마다 만든다. */
+        val vault: String = TestKeys.vaultAddress
 
         /** contracts/src/SweepDelegate.sol. 수탁 지갑과 릴레이어를 생성자 인자로 고정해 배포한다. */
         val sweepDelegate: String = anvil.deploy(
@@ -39,6 +41,8 @@ abstract class ChainTestSupport : IntegrationTestSupport() {
         init {
             // 릴레이어가 수집 가스비를 낸다. 입금 주소에는 ETH를 넣지 않는다(CHN-11).
             anvil.rpc("anvil_setBalance", TestKeys.relayerAddress, "0x56bc75e2d63100000")
+            // 수탁 지갑은 출금 가스비를 낸다.
+            anvil.rpc("anvil_setBalance", TestKeys.vaultAddress, "0x56bc75e2d63100000")
         }
 
         @JvmStatic
@@ -50,7 +54,6 @@ abstract class ChainTestSupport : IntegrationTestSupport() {
             registry.add("stablepg.chain.confirmations") { CONFIRMATIONS }
             registry.add("stablepg.chain.scan-batch-blocks") { SCAN_BATCH_BLOCKS }
             registry.add("stablepg.token.address") { token }
-            registry.add("stablepg.vault.address") { vault }
             registry.add("stablepg.sweep.delegate-address") { sweepDelegate }
             registry.add("stablepg.consumers.auto-startup") { true }
         }

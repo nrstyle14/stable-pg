@@ -1,6 +1,7 @@
 package io.stablepg.common.config
 
 import io.stablepg.support.IntegrationTestSupport
+import io.stablepg.support.TestKeys
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -26,7 +27,8 @@ class StablePgPropertiesIntegrationTest : IntegrationTestSupport() {
     @Test
     fun `주소는 소문자로 정규화해 쓴다`() {
         assertThat(properties.token.normalizedAddress).isEqualTo("0x1e743c166faeeee5b840a471a6760535ae4076b0")
-        assertThat(properties.vault.normalizedAddress).isEqualTo("0x00000000000000000000000000000000000000aa")
+        assertThat(System.getProperty("VAULT_ADDRESS")).isNotEqualTo(TestKeys.vaultAddress) // 대소문자가 섞여 있다
+        assertThat(properties.vault.normalizedAddress).isEqualTo(TestKeys.vaultAddress)
         assertThat(properties.sweep.normalizedDelegateAddress).isEqualTo("0x00000000000000000000000000000000000000bb")
     }
 
