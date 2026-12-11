@@ -28,6 +28,7 @@ enum class WithdrawalSource { REFUND, SETTLEMENT }
  * - SIGNED → SENT: 노드에 보냈다.
  * - SIGNED·SENT → CONFIRMED: 스캐너가 WITHDRAWAL 전송을 확정했다. 보낸 뒤 SENT로 바꾸기 전에 중단됐으면 SIGNED에서 바로 온다.
  * - SIGNED·SENT → FAILED: 실패 영수증이 컨펌 수만큼 쌓였다.
+ * - FAILED → REQUESTED: 원천이 재시도를 요청했다(정산 지급 재시도). 서명·nonce·해시를 지우고 새로 서명한다.
  */
 enum class WithdrawalStatus {
     REQUESTED, SIGNED, SENT, CONFIRMED, FAILED;
@@ -40,7 +41,7 @@ enum class WithdrawalStatus {
             SIGNED to setOf(SENT, CONFIRMED, FAILED),
             SENT to setOf(CONFIRMED, FAILED),
             CONFIRMED to emptySet(),
-            FAILED to emptySet(),
+            FAILED to setOf(REQUESTED),
         )
     }
 }
@@ -89,6 +90,13 @@ interface WithdrawalService {
 
     /** 원천의 출금. 없으면 null. */
     fun find(source: WithdrawalSource, sourceId: Long): WithdrawalView?
+
+    /**
+     * 실패한 출금을 다시 보내도록 REQUESTED로 되돌린다. 호출자의 트랜잭션 안에서 부른다.
+     * 원천 1건에 출금은 1행이므로 같은 행을 다시 쓴다. 이전 서명 트랜잭션, nonce, 해시는 지우고 워커가 새로 서명한다.
+     * FAILED가 아니면 [IllegalStateException]을 던진다.
+     */
+    fun retry(source: WithdrawalSource, sourceId: Long): WithdrawalView
 }
 
 /** 출금 받는 주소로 쓸 수 없는 주소. */
@@ -137,6 +145,14 @@ internal class DefaultWithdrawalService(
     }
 
     override fun find(source: WithdrawalSource, sourceId: Long): WithdrawalView? = store.findBySource(source, sourceId)
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    override fun retry(source: WithdrawalSource, sourceId: Long): WithdrawalView {
+        val withdrawal = store.findBySourceForShare(source, sourceId) ?: throw IllegalStateException("출금이 없습니다: $source $sourceId")
+        check(store.resetForRetry(withdrawal.id)) { "실패한 출금만 다시 보낼 수 있습니다: withdrawalId=${withdrawal.id} status=${withdrawal.status}" }
+        log.info("출금 재시도: withdrawalId={} source={} sourceId={}", withdrawal.id, source, sourceId)
+        return store.find(withdrawal.id)!!
+    }
 
     companion object {
         private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
@@ -225,6 +241,11 @@ internal class WithdrawalStore(private val jdbc: JdbcTemplate, private val clock
     }
 
     fun changeStatus(id: Long, from: WithdrawalStatus, to: WithdrawalStatus): Boolean = transition(id, from, to, null)
+
+    /** FAILED → REQUESTED. 다시 서명하도록 nonce, 서명 트랜잭션, 해시를 지운다. */
+    fun resetForRetry(id: Long): Boolean = transition(
+        id, WithdrawalStatus.FAILED, WithdrawalStatus.REQUESTED, "nonce = NULL, raw_tx = NULL, tx_hash = NULL",
+    )
 
     /** 조건부 상태 변경. 영향 행이 0이면 다른 처리가 먼저 바꾼 것이다. */
     private fun transition(id: Long, from: WithdrawalStatus, to: WithdrawalStatus, extraSet: String?, vararg extra: Any): Boolean {

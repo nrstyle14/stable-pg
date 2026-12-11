@@ -4,7 +4,6 @@ import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.admin.AdminClientConfig
 import org.apache.kafka.clients.admin.OffsetSpec
 import org.apache.kafka.common.TopicPartition
-import org.springframework.context.annotation.Import
 import org.springframework.test.context.DynamicPropertyRegistry
 import java.time.Duration
 import org.springframework.test.context.DynamicPropertySource
@@ -14,9 +13,7 @@ import org.springframework.test.context.DynamicPropertySource
  * 애플리케이션의 RPC 엔드포인트와 토큰 주소를 그 노드로 바꾼다.
  * 컨펌 수는 3, 한 번에 읽는 블록 수는 5로 줄여 여러 구간에 걸친 수집도 확인한다.
  * 수집 컨트랙트도 배포하고 릴레이어와 수탁 지갑에 가스비용 ETH를 넣는다.
- * 출금 원천 처리기는 테스트용 [TestWithdrawalSourceHandler]를 쓴다. 모든 체인 테스트가 같은 컨텍스트를 쓰도록 여기서 등록한다.
  */
-@Import(TestWithdrawalSourceHandler::class)
 abstract class ChainTestSupport : IntegrationTestSupport() {
     companion object {
         const val CONFIRMATIONS = 3

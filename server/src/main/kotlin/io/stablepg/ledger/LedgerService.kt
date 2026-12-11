@@ -14,6 +14,15 @@ interface LedgerService {
      */
     fun record(journal: Journal): RecordedJournal
 
+    /** 같은 (분개 이름, 원인)으로 기록된 묶음 수. 정산 지급 분개의 다음 회차를 정할 때 쓴다. */
+    fun count(type: JournalType, refId: Long): Int
+
+    /**
+     * 주어진 원인들의 [type] 분개에서 MERCHANT_PAYABLE을 대변 − 차변으로 더한 값. 가맹점 미정산금이 늘어난 양이다.
+     * 정산 검증(설계 9.4)이 명세에 든 결제·환불의 분개와 정산 금액을 맞춰 볼 때 쓴다.
+     */
+    fun merchantPayableNet(type: JournalType, refIds: Collection<Long>): BigInteger
+
     /** 전체 계정의 차변 합계와 대변 합계(LED-06). */
     fun trialBalance(): TrialBalance
 

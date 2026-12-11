@@ -1,8 +1,9 @@
 package io.stablepg.chain.withdrawal
 
+import io.stablepg.ledger.Journals
+import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.NewMerchant
-import io.stablepg.support.TestWithdrawalSourceHandler
 import io.stablepg.support.WithdrawalChainSupport
 import io.stablepg.payment.DepositAddressDirectory
 import org.assertj.core.api.Assertions.assertThat
@@ -18,11 +19,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 출금 워커(설계 8.5). 로컬 EVM 노드에서 서명 → 저장 → 전송 → 스캐너 확정까지 실제로 거친다.
- * 원천은 테스트용 정산 처리기([TestWithdrawalSourceHandler])다. 재기동은 워커를 새로 만들어 흉내 낸다.
+ * 원천은 정산 지급이다. 출금마다 CONFIRMED 정산 행과 SETTLEMENT_CONFIRMED 분개를 만들어 실제 정산 처리기가 완료·실패를 받게 한다.
+ * 재기동은 워커를 새로 만들어 흉내 낸다.
  */
 class WithdrawalChainTest : WithdrawalChainSupport() {
 
-    @Autowired lateinit var handler: TestWithdrawalSourceHandler
+    @Autowired lateinit var ledger: LedgerService
     @Autowired lateinit var merchants: MerchantService
     @Autowired lateinit var paymentDirectory: DepositAddressDirectory
 
@@ -62,7 +64,7 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         assertThat(anvil.tokenBalance(token, w.toAddress)).isEqualTo(BigInteger.valueOf(5_000_000))
         assertThat(anvil.nonce(vault)).isEqualTo(startNonce + 1)
         assertThat(journalCount("PAYOUT_COMPLETED", w.sourceId)).isEqualTo(1)
-        assertThat(handler.notifications.filter { it.first == w.sourceId }).containsExactly(Triple(w.sourceId, "COMPLETED", true))
+        assertThat(settlementStatus(w.sourceId)).isEqualTo("PAID")
 
         // 재기동 뒤 새 출금은 다음 nonce를 받는다.
         fundVault(1_000)
@@ -143,7 +145,6 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
     fun `TC-CHN-15 출금 트랜잭션이 실패 영수증으로 확정되면 FAILED, 원천의 실패 분개 기록`() {
         fundVault(3_000_000)
         val w = request(3_000_000)
-        handler.register(w.sourceId, merchantId)
         assertThat(newWorker(unreachable()).runOnce().signed).isEqualTo(1)
 
         // 서명 뒤 수탁 지갑의 토큰 잔액을 0으로 만들어, 보낸 트랜잭션이 블록 안에서 되돌려지게 한다.
@@ -162,7 +163,7 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         }
 
         assertThat(withdrawalStore.find(w.id)!!.status).isEqualTo(WithdrawalStatus.FAILED)
-        assertThat(handler.notifications.filter { it.first == w.sourceId }).containsExactly(Triple(w.sourceId, "FAILED", true))
+        assertThat(settlementStatus(w.sourceId)).isEqualTo("PAYOUT_FAILED")
         assertThat(journalCount("PAYOUT_FAILED", w.sourceId)).isEqualTo(1)
         assertThat(journalCount("PAYOUT_COMPLETED", w.sourceId)).isZero()
         assertThat(withdrawalTransfers(w.toAddress)).isZero()
@@ -176,7 +177,8 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         val worker = newWorker()
         assertThat(worker.runOnce().sent).isEqualTo(2)
 
-        handler.failing += stuck.sourceId
+        // 정산을 지급 중이 아닌 상태로 돌려 놓아 정산 처리기가 예외를 던지게 한다.
+        jdbc.update("UPDATE settlement SET status = 'CALCULATED' WHERE id = ?", stuck.sourceId)
         try {
             anvil.mine(CONFIRMATIONS)
             catchUp()
@@ -185,7 +187,7 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
             assertThat(withdrawalStore.find(other.id)!!.status).isEqualTo(WithdrawalStatus.CONFIRMED)
             assertThat(journalCount("PAYOUT_COMPLETED", stuck.sourceId)).isZero()
         } finally {
-            handler.failing -= stuck.sourceId
+            jdbc.update("UPDATE settlement SET status = 'CONFIRMED' WHERE id = ?", stuck.sourceId)
         }
 
         assertThat(worker.runOnce().confirmed).isEqualTo(1)
@@ -233,8 +235,23 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
 
     // ---- 도우미 ----
 
-    private fun request(amount: Long): WithdrawalView =
-        tx { withdrawals.request(WithdrawalSource.SETTLEMENT, nextSourceId(), randomAddress(), BigInteger.valueOf(amount)) }
+    /** 확정된 정산 1건과 그 지급 출금을 만든다. 정산 기준일은 가맹점마다 겹치지 않게 하루씩 늘린다. */
+    private fun request(amount: Long): WithdrawalView = tx {
+        val payout = BigInteger.valueOf(amount)
+        jdbc.update(
+            """
+            INSERT INTO settlement (merchant_id, settle_date, approved_amount, refunded_amount, fee_amount, carry_in_amount, payout_amount, status, created_at, updated_at)
+            VALUES (?, ?, ?, 0, 0, 0, ?, 'CONFIRMED', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+            """.trimIndent(),
+            merchantId, java.time.LocalDate.of(2000, 1, 1).plusDays(dates.incrementAndGet()), amount, amount,
+        )
+        val settlementId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long::class.java)!!
+        ledger.record(Journals.settlementConfirmed(settlementId, merchantId, payout))
+        withdrawals.request(WithdrawalSource.SETTLEMENT, settlementId, randomAddress(), payout)
+    }
+
+    private fun settlementStatus(settlementId: Long): String =
+        jdbc.queryForObject("SELECT status FROM settlement WHERE id = ?", String::class.java, settlementId)!!
 
     private fun journalCount(type: String, settlementId: Long): Int = jdbc.queryForObject(
         "SELECT COUNT(*) FROM ledger_txn WHERE txn_type = ? AND ref_type = 'SETTLEMENT' AND ref_id = ?", Int::class.java, type, settlementId,
@@ -245,5 +262,7 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         private val sourceIds = AtomicLong(9_000_000_000L + (System.nanoTime() % 1_000_000))
 
         private fun nextSourceId() = sourceIds.incrementAndGet()
+
+        private val dates = AtomicLong()
     }
 }

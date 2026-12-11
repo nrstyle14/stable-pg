@@ -173,14 +173,20 @@ class BatchJobLauncher internal constructor(
             require(!instant.isAfter(Instant.now(clock))) { "기준 시각은 현재보다 미래일 수 없습니다: $value" }
             instant.toString()
         }
-        BaseParameterType.DATE -> try {
-            LocalDate.parse(value).toString()
-        } catch (e: Exception) {
-            throw IllegalArgumentException("기준일은 yyyy-MM-dd 형식이어야 합니다: $value")
+        BaseParameterType.DATE -> {
+            val date = try {
+                LocalDate.parse(value)
+            } catch (e: Exception) {
+                throw IllegalArgumentException("기준일은 yyyy-MM-dd 형식이어야 합니다: $value")
+            }
+            // 기준일의 하루(KST)가 끝나야 그날 거래가 다 모인다.
+            require(date.isBefore(LocalDate.now(clock.withZone(KST)))) { "기준일은 오늘(KST)보다 이전이어야 합니다: $value" }
+            date.toString()
         }
     }
 
     companion object {
+        private val KST = java.time.ZoneId.of("Asia/Seoul")
         const val TRIGGER = "trigger"
         const val RERUN = "rerun"
     }

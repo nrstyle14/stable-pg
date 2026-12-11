@@ -60,6 +60,7 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
      */
     @BeforeEach
     fun isolateOutbox() {
+        consumer.awaitReady()
         jdbc.update("UPDATE outbox_event SET published_at = UTC_TIMESTAMP(6) WHERE published_at IS NULL")
     }
 

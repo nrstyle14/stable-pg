@@ -22,12 +22,12 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
     private val schema = "test"
 
     @Test
-    fun `마이그레이션 7개가 모두 성공으로 기록된다`() {
+    fun `마이그레이션 8개가 모두 성공으로 기록된다`() {
         val rows = jdbc.queryForList(
             "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
         )
 
-        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7")
+        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7", "8")
         assertThat(rows.map { it["success"] }).containsOnly(true)
     }
 
@@ -174,7 +174,7 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
             ("refund" to "uk_refund_idem") to listOf("merchant_id", "idempotency_key"),
             ("chain_transfer" to "uk_transfer_log") to listOf("tx_hash", "log_index"),
             ("withdrawal" to "uk_withdrawal_source") to listOf("source_type", "source_id"),
-            ("ledger_txn" to "uk_ledger_txn") to listOf("txn_type", "ref_type", "ref_id"),
+            ("ledger_txn" to "uk_ledger_txn") to listOf("txn_type", "ref_type", "ref_id", "attempt"),
             ("settlement" to "uk_settlement") to listOf("merchant_id", "settle_date"),
             ("settlement_item" to "uk_item") to listOf("item_type", "item_id"),
             ("recon_mismatch" to "uk_mismatch") to listOf("type", "dedup_key"),

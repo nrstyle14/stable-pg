@@ -21,17 +21,18 @@ import java.time.ZoneOffset
 @Repository
 internal class LedgerStore(private val jdbc: JdbcTemplate) {
 
-    fun insertTxn(type: JournalType, refType: RefType, refId: Long, createdAt: Instant): Long {
+    fun insertTxn(type: JournalType, refType: RefType, refId: Long, attempt: Int, createdAt: Instant): Long {
         val keys = GeneratedKeyHolder()
         jdbc.update({ con ->
             con.prepareStatement(
-                "INSERT INTO ledger_txn (txn_type, ref_type, ref_id, created_at) VALUES (?, ?, ?, ?)",
+                "INSERT INTO ledger_txn (txn_type, ref_type, ref_id, attempt, created_at) VALUES (?, ?, ?, ?, ?)",
                 Statement.RETURN_GENERATED_KEYS,
             ).apply {
                 setString(1, type.name)
                 setString(2, refType.name)
                 setLong(3, refId)
-                setObject(4, toUtc(createdAt))
+                setInt(4, attempt)
+                setObject(5, toUtc(createdAt))
             }
         }, keys)
         return keys.key!!.toLong()
@@ -50,11 +51,11 @@ internal class LedgerStore(private val jdbc: JdbcTemplate) {
      * 같은 원인의 묶음을 찾는다. 다른 트랜잭션이 방금 커밋한 행도 보이도록 잠금 읽기(FOR SHARE)를 쓴다.
      * REPEATABLE READ의 일반 SELECT는 트랜잭션 시작 때의 스냅샷을 읽어 그 행을 놓칠 수 있다.
      */
-    fun findTxnLocking(type: JournalType, refType: RefType, refId: Long): RecordedJournal? {
+    fun findTxnLocking(type: JournalType, refType: RefType, refId: Long, attempt: Int): RecordedJournal? {
         val txn = jdbc.query(
-            "SELECT id, created_at FROM ledger_txn WHERE txn_type = ? AND ref_type = ? AND ref_id = ? FOR SHARE",
+            "SELECT id, created_at FROM ledger_txn WHERE txn_type = ? AND ref_type = ? AND ref_id = ? AND attempt = ? FOR SHARE",
             { rs, _ -> rs.getLong("id") to rs.getObject("created_at", LocalDateTime::class.java) },
-            type.name, refType.name, refId,
+            type.name, refType.name, refId, attempt,
         ).singleOrNull() ?: return null
 
         val lines = jdbc.query(
@@ -70,7 +71,33 @@ internal class LedgerStore(private val jdbc: JdbcTemplate) {
             lines = lines,
             createdAt = txn.second.toInstant(ZoneOffset.UTC),
             newlyRecorded = false,
+            attempt = attempt,
         )
+    }
+
+    /** 같은 (분개 이름, 원인)의 묶음 수. 잠금 읽기로 다른 트랜잭션이 방금 커밋한 행도 센다. */
+    fun countTxnLocking(type: JournalType, refType: RefType, refId: Long): Int = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM ledger_txn WHERE txn_type = ? AND ref_type = ? AND ref_id = ? FOR SHARE",
+        Int::class.java, type.name, refType.name, refId,
+    )!!
+
+    /**
+     * 주어진 원인들의 분개 묶음에서 MERCHANT_PAYABLE 행을 대변 − 차변으로 더한다. ix_ledger_ref로 원인을 찾는다.
+     * 원인 ID는 호출자가 나눠 넘긴다.
+     */
+    fun merchantPayableNet(type: JournalType, refIds: Collection<Long>): BigInteger {
+        if (refIds.isEmpty()) return BigInteger.ZERO
+        val placeholders = refIds.joinToString(",") { "?" }
+        return jdbc.queryForObject(
+            """
+            SELECT COALESCE(SUM(CASE e.side WHEN 'CR' THEN e.amount ELSE -e.amount END), 0)
+              FROM ledger_txn t
+              JOIN ledger_entry e ON e.txn_id = t.id
+             WHERE t.ref_type = ? AND t.ref_id IN ($placeholders) AND t.txn_type = ? AND e.account_code = 'MERCHANT_PAYABLE'
+            """.trimIndent(),
+            BigDecimal::class.java,
+            type.refType.name, *refIds.toTypedArray(), type.name,
+        )!!.toBigIntegerExact()
     }
 
     /** 전체 분개 행의 차변·대변 합계. */

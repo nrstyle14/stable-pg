@@ -115,7 +115,8 @@ A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정�
 - 수수료 F는 A × fee\_rate\_bps ÷ 10000의 소수점 이하를 버린 값이다.
 - 부분 환불의 환급 수수료 f는 F × R ÷ A의 소수점 이하를 버린 값이다. 마지막 환불로 누적 환불액이 A에 도달하면 남은 수수료 전부를 환급한다.
 - 한 분개 묶음의 차변 합과 대변 합이 다르면 저장을 거부한다.
-- 같은 원인으로 같은 분개가 두 번 기록되지 않도록 ledger\_txn의 (txn\_type, ref\_type, ref\_id) 유일 제약을 사용한다.
+- 같은 원인으로 같은 분개가 두 번 기록되지 않도록 ledger\_txn의 (txn\_type, ref\_type, ref\_id, attempt) 유일 제약을 사용한다. attempt는 정산 지급 회차이며, 정산 지급 분개(SETTLEMENT\_CONFIRMED, PAYOUT\_COMPLETED, PAYOUT\_FAILED) 외에는 항상 0이다.
+- 지급이 실패해 재시도하면 PAYOUT\_FAILED로 MERCHANT\_PAYABLE에 돌아간 지급액을 다음 회차의 SETTLEMENT\_CONFIRMED로 다시 묶는다. 같은 회차의 PAYOUT\_COMPLETED 또는 PAYOUT\_FAILED가 그 회차를 끝낸다.
 - 수탁 지갑에서 직접 환불할 잔액이 부족하면 수집이 끝날 때까지 출금을 대기시킨다.
 
 ## 6. API 명세
@@ -344,6 +345,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 4. 저장과 전송 사이에 중단되면 재기동 시 저장된 서명 트랜잭션을 그대로 다시 전송한다. 같은 nonce이므로 두 번 실행되지 않는다.
 5. 스캐너가 WITHDRAWAL 전송을 확정하면 CONFIRMED로 바꾸고 REFUND\_COMPLETED 또는 PAYOUT\_COMPLETED 분개를 기록한다.
 6. 영수증이 실패로 확정되면 FAILED로 바꾸고 실패 분개를 기록한다.
+   정산 지급 재시도는 같은 출금 행을 FAILED에서 REQUESTED로 되돌리고 서명 트랜잭션, nonce, 해시를 지워 새로 서명하게 한다. 원천 1건에 출금 행은 계속 1건이다.
 7. 일정 시간 확정되지 않은 SENT 건은 운영자 확인 대상으로 올린다. 같은 nonce로 수수료를 올려 재전송하는 기능은 3단계에서 구현한다(CHN-07).
 
 ### 8.6 RPC 장애 대응
@@ -398,7 +400,10 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 
 - 파티션 수는 설정값이며 가맹점 ID 범위로 나눈다(BAT-02).
 - 지급 전송과 확정은 배치가 아니라 8.5의 출금 워커가 처리한다. 확정되면 settlement가 PAID로 바뀐다.
-- 4번 스텝 이후 원장의 해당 가맹점 MERCHANT\_PAYABLE 기준일 증감과 지급액이 일치하는지 검증하고, 다르면 Job을 실패시킨다.
+- 4번 스텝 뒤 verifyStep(태스크릿)이 CALCULATED 정산마다 명세에 든 결제의 PAYMENT\_APPROVED와 환불의 REFUND\_ACCEPTED 분개에서 MERCHANT\_PAYABLE 증감을 더해 지급액 − 이월액과 일치하는지 검증하고, 다르면 Job을 실패시킨다. 환불은 전송 개시 때 차감되고 완료된 날 정산에 들어가므로 날짜가 아니라 명세 건으로 맞춘다.
+- 이월액은 기준일 이전 가장 최근 정산이 음수로 이월(CARRIED\_OVER)됐을 때 그 지급액이다.
+- 정산 상태는 CALCULATED에서 CONFIRMED, CARRIED\_OVER, HELD로 간다. 지급 출금이 확정되면 PAID, 실패하면 PAYOUT\_FAILED다. 운영자가 지급을 재시도하면 PAYOUT\_REQUESTED가 되고 다시 PAID 또는 PAYOUT\_FAILED로 간다.
+- 보류 가맹점이거나 정산 지갑으로 출금할 수 없는 주소면 HELD로 둔다.
 - 승인이 기준일을 넘겨 늦게 확정된 결제는 다음 기준일에 포함된다. 어느 정산에도 들지 못한 건은 대사에서 정산 누락으로 잡는다.
 
 ### 9.5 reconciliationJob
@@ -438,7 +443,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | 같은 결제의 동시 환불 | 조건부 갱신 한 문장으로 한도를 예약한다. 영향 행이 0이면 한도 초과로 거부 | NFR-03 |
 | 만료 처리와 입금 감지의 경합 | 양쪽 모두 status가 REQUESTED인 행만 갱신한다. 진 쪽은 영향 행 0을 보고 물러나며, 입금이 졌으면 지연 입금 불일치로 등록 | NFR-05 |
 | 이벤트 중복 수신 | processed\_event 유일 제약을 처리와 같은 트랜잭션에 포함 | NFR-02, NFR-11 |
-| 같은 원인의 분개 중복 | ledger\_txn (txn\_type, ref\_type, ref\_id) 유일 제약 | NFR-01, NFR-02 |
+| 같은 원인의 분개 중복 | ledger\_txn (txn\_type, ref\_type, ref\_id, attempt) 유일 제약 | NFR-01, NFR-02 |
 | 전송 로그 재수집 | chain\_transfer (tx\_hash, log\_index) 유일 제약 | NFR-02 |
 | 출금 중복 전송 | withdrawal 유일 제약, wallet\_nonce 행 잠금, 서명 트랜잭션 선저장 | NFR-06 |
 | 정산 중복 생성 | settlement (merchant\_id, settle\_date), settlement\_item (item\_type, item\_id) 유일 제약 | NFR-12 |

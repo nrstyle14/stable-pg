@@ -30,20 +30,23 @@ data class JournalLine(
 }
 
 /**
- * 기록할 분개 묶음. 분개 이름, 원인 참조, 분개 행 목록으로 이뤄진다.
+ * 기록할 분개 묶음. 분개 이름, 원인 참조, 회차, 분개 행 목록으로 이뤄진다.
  * 원인의 종류(ref_type)는 분개 이름이 정한다.
+ * 회차(attempt)는 정산 지급 재시도에만 쓴다. 그 밖의 분개는 회차 0 하나뿐이다.
  * 만드는 시점에 차변 합과 대변 합을 검사하므로, 균형이 맞지 않는 묶음은 존재할 수 없다.
  */
 class Journal(
     val type: JournalType,
     val refId: Long,
     lines: List<JournalLine>,
+    val attempt: Int = 0,
 ) {
     val lines: List<JournalLine> = lines.toList()
     val refType: RefType get() = type.refType
 
     init {
         require(refId > 0) { "원인 참조 ID는 양수여야 합니다: $refId" }
+        require(attempt >= 0) { "회차는 0 이상이어야 합니다: $attempt" }
         require(this.lines.size >= 2) { "분개 묶음에는 행이 2개 이상 있어야 합니다: ${this.lines.size}개" }
         val debit = total(this.lines, Side.DR)
         val credit = total(this.lines, Side.CR)
@@ -55,7 +58,7 @@ class Journal(
     val debitTotal: BigInteger get() = total(lines, Side.DR)
     val creditTotal: BigInteger get() = total(lines, Side.CR)
 
-    override fun toString(): String = "Journal(type=$type, refId=$refId, lines=$lines)"
+    override fun toString(): String = "Journal(type=$type, refId=$refId, attempt=$attempt, lines=$lines)"
 
     private companion object {
         fun total(lines: List<JournalLine>, side: Side): BigInteger =
@@ -72,6 +75,7 @@ data class RecordedJournal(
     val lines: List<JournalLine>,
     val createdAt: Instant,
     val newlyRecorded: Boolean,
+    val attempt: Int = 0,
 )
 
 /** 전체 계정의 차변 합계와 대변 합계. */

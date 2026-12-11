@@ -95,3 +95,5 @@ stablepg:
     expire-max-per-run: 10000
     # paymentExpireJob 실행 이력 보관 일수. 지난 이력은 매시 30분에 지운다.
     history-retention-days: 7
+    # settlementJob의 2·3·4번 스텝 파티션 수(가맹점 ID 범위로 나눈다)
+    settlement-partitions: 4

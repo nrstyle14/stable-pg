@@ -43,7 +43,7 @@ class LedgerImmutabilityTest {
         }
         assertThat(LedgerService::class.java.methods.filterNot { it.isSynthetic }.map { it.name }.toSet())
             .`as`("공개 인터페이스는 기록과 조회만 둔다")
-            .containsExactlyInAnyOrder("record", "trialBalance", "balance")
+            .containsExactlyInAnyOrder("record", "trialBalance", "balance", "count", "merchantPayableNet")
     }
 
     @Test

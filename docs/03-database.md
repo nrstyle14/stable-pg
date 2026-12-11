@@ -222,6 +222,7 @@ erDiagram
         VARCHAR(30) txn_type
         VARCHAR(20) ref_type
         BIGINT ref_id FK
+        INT attempt
         DATETIME(6) created_at
     }
     ledger_entry {
@@ -402,7 +403,7 @@ processed\_event와 webhook\_delivery는 outbox\_event의 id가 아니라 event\
 | settlement.id | settlement\_item.settlement\_id | 1:N | 불가 |  |
 | settlement.id | withdrawal.source\_id | 1:0..1 | 불가 | source\_type이 SETTLEMENT일 때. 이월·보류 건은 출금 없음 |
 | ledger\_txn.id | ledger\_entry.txn\_id | 1:N | 불가 | 한 묶음에 2행 이상, 차변 합과 대변 합이 같음 |
-| payment.id, refund.id, settlement.id, sweep.id, recon\_mismatch.id | ledger\_txn.ref\_id | 1:N | 불가 | ref\_type으로 대상 테이블을 구분. 원인 1건에 분개 이름별로 1묶음 |
+| payment.id, refund.id, settlement.id, sweep.id, recon\_mismatch.id | ledger\_txn.ref\_id | 1:N | 불가 | ref\_type으로 대상 테이블을 구분. 원인 1건에 분개 이름별로 1묶음. 정산 지급 분개만 지급 회차(attempt)마다 1묶음 |
 | chain\_transfer.id | recon\_mismatch.chain\_transfer\_id | 1:N | 허용 |  |
 | recon\_run.id | recon\_mismatch.recon\_run\_id | 1:N | 허용 | 실시간으로 등록된 불일치는 NULL |
 | outbox\_event.event\_id | processed\_event.event\_id | 1:N | 불가 | 컨슈머 그룹당 1행 |
@@ -588,8 +589,9 @@ CREATE TABLE ledger_txn (
   txn_type    VARCHAR(30) NOT NULL,              -- 설계 문서 5.2의 분개 이름
   ref_type    VARCHAR(20) NOT NULL,              -- PAYMENT, REFUND, SETTLEMENT, SWEEP, MISMATCH
   ref_id      BIGINT NOT NULL,
+  attempt     INT NOT NULL DEFAULT 0,            -- 정산 지급 회차. 지급 재시도마다 1씩 늘고, 그 밖의 분개는 0
   created_at  DATETIME(6) NOT NULL,
-  UNIQUE KEY uk_ledger_txn (txn_type, ref_type, ref_id),
+  UNIQUE KEY uk_ledger_txn (txn_type, ref_type, ref_id, attempt),
   KEY ix_ledger_ref (ref_type, ref_id)
 );
 

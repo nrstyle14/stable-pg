@@ -62,23 +62,26 @@ object Journals {
         }
     }
 
-    /** 정산 확정. 차변 MERCHANT_PAYABLE P, 대변 PAYOUT_PAYABLE P. */
-    fun settlementConfirmed(settlementId: Long, merchantId: Long, payoutAmount: BigInteger): Journal =
-        journal(JournalType.SETTLEMENT_CONFIRMED, settlementId) {
+    /**
+     * 정산 확정. 차변 MERCHANT_PAYABLE P, 대변 PAYOUT_PAYABLE P.
+     * 지급이 실패해 다시 보낼 때는 회차를 하나 올려 다시 기록한다. 정산 지급 분개 셋은 같은 회차끼리 짝을 이룬다.
+     */
+    fun settlementConfirmed(settlementId: Long, merchantId: Long, payoutAmount: BigInteger, attempt: Int = 0): Journal =
+        journal(JournalType.SETTLEMENT_CONFIRMED, settlementId, attempt) {
             debit(MERCHANT_PAYABLE, payoutAmount, merchantId)
             credit(PAYOUT_PAYABLE, payoutAmount)
         }
 
     /** 정산 지급 확정. 차변 PAYOUT_PAYABLE P, 대변 CUSTODY_VAULT P. */
-    fun payoutCompleted(settlementId: Long, payoutAmount: BigInteger): Journal =
-        journal(JournalType.PAYOUT_COMPLETED, settlementId) {
+    fun payoutCompleted(settlementId: Long, payoutAmount: BigInteger, attempt: Int = 0): Journal =
+        journal(JournalType.PAYOUT_COMPLETED, settlementId, attempt) {
             debit(PAYOUT_PAYABLE, payoutAmount)
             credit(CUSTODY_VAULT, payoutAmount)
         }
 
     /** 정산 지급 실패. 차변 PAYOUT_PAYABLE P, 대변 MERCHANT_PAYABLE P. */
-    fun payoutFailed(settlementId: Long, merchantId: Long, payoutAmount: BigInteger): Journal =
-        journal(JournalType.PAYOUT_FAILED, settlementId) {
+    fun payoutFailed(settlementId: Long, merchantId: Long, payoutAmount: BigInteger, attempt: Int = 0): Journal =
+        journal(JournalType.PAYOUT_FAILED, settlementId, attempt) {
             debit(PAYOUT_PAYABLE, payoutAmount)
             credit(MERCHANT_PAYABLE, payoutAmount, merchantId)
         }
@@ -122,8 +125,8 @@ object Journals {
         require(fee <= amount) { "수수료 $fee 가 금액 $amount 보다 큽니다" }
     }
 
-    private fun journal(type: JournalType, refId: Long, build: LineBuilder.() -> Unit): Journal =
-        Journal(type, refId, LineBuilder().apply(build).lines)
+    private fun journal(type: JournalType, refId: Long, attempt: Int = 0, build: LineBuilder.() -> Unit): Journal =
+        Journal(type, refId, LineBuilder().apply(build).lines, attempt)
 
     private class LineBuilder {
         val lines = mutableListOf<JournalLine>()
