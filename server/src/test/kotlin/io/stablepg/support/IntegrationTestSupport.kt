@@ -41,6 +41,7 @@ abstract class IntegrationTestSupport {
             System.setProperty("stablepg.scanner.enabled", "false")
             System.setProperty("stablepg.sweep-worker.enabled", "false")
             System.setProperty("stablepg.withdrawal-worker.enabled", "false")
+            System.setProperty("stablepg.batch.scheduler-enabled", "false")
             // 업무 컨슈머(payment-matcher 등)는 체인 테스트에서만 켠다. 여러 테스트 컨텍스트가 같은 그룹을 나눠 갖지 않게 한다.
             System.setProperty("stablepg.consumers.auto-startup", "false")
             System.setProperty("DB_URL", mysql.jdbcUrl)

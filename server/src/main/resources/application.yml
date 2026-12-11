@@ -18,6 +18,13 @@ spring:
       ack-mode: manual_immediate
   application:
     name: stablepg
+  batch:
+    job:
+      # 기동 시 Job을 자동 실행하지 않는다. 실행은 BatchJobLauncher(스케줄·수동)로만 한다.
+      enabled: false
+    jdbc:
+      # 메타 테이블은 Flyway V6가 만든다.
+      initialize-schema: never
   task:
     scheduling:
       pool:
@@ -83,3 +90,8 @@ stablepg:
     password: ${DB_PASSWORD}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+  batch:
+    # 결제 만료 Job 한 번에 처리하는 최대 건수. 남은 건은 다음 분 실행이 이어서 처리한다.
+    expire-max-per-run: 10000
+    # paymentExpireJob 실행 이력 보관 일수. 지난 이력은 매시 30분에 지운다.
+    history-retention-days: 7
