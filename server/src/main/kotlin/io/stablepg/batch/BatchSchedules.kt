@@ -28,6 +28,13 @@ class BatchSchedules(private val launcher: BatchJobLauncher, private val clock: 
         BatchTrigger.SCHEDULE,
     )
 
+    /** reconciliationJob. reconDate는 실행 시점의 KST 전일이다. */
+    fun reconcile(): BatchRunResult = launcher.launch(
+        ReconciliationJobConfig.JOB_NAME,
+        LocalDate.now(clock.withZone(ZoneId.of("Asia/Seoul"))).minusDays(1).toString(),
+        BatchTrigger.SCHEDULE,
+    )
+
     /** settlementJob. settleDate는 실행 시점의 KST 전일이다. */
     fun settle(): BatchRunResult = launcher.launch(
         SettlementJobConfig.JOB_NAME,
@@ -84,6 +91,8 @@ internal class BatchScheduler(private val tasks: List<BatchTask>) : Initializing
             BatchTask("paymentExpire", "0 * * * * *") { schedules.expirePayments() },
             // 정산. 매일 01:00에 전일을 정산한다.
             BatchTask("settlement", "0 0 1 * * *") { schedules.settle() },
+            // 대사. 매일 02:00에 전일을 대사한다.
+            BatchTask("reconciliation", "0 0 2 * * *") { schedules.reconcile() },
             // 오래된 배치 실행 이력 정리. 만료 Job과 겹치지 않게 매시 30분 15초.
             BatchTask("purgeHistory", "15 30 * * * *") { historyCleaner.purge() },
         )

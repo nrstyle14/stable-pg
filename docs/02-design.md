@@ -107,7 +107,9 @@ A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정�
 | PAYOUT\_FAILED | 정산 지급 실패 | PAYOUT\_PAYABLE P | MERCHANT\_PAYABLE P |
 | SUSPENSE\_RECEIVED | 과다·중복·지연·미감지 입금 등록 | CUSTODY\_DEPOSIT X | SUSPENSE X |
 | SUSPENSE\_TO\_MERCHANT | 운영자가 가맹점 귀속 또는 수동 승인 | SUSPENSE X | MERCHANT\_PAYABLE X−F, FEE\_REVENUE F |
-| SUSPENSE\_TO\_REFUND | 운영자가 환불 처리 | SUSPENSE X | REFUND\_PAYABLE X |
+| SUSPENSE\_TO\_REFUND | 운영자가 환불 처리(불일치 환불 전송 개시) | SUSPENSE X | REFUND\_PAYABLE X |
+| SUSPENSE\_REFUND\_COMPLETED | 불일치 환불 전송 확정 | REFUND\_PAYABLE X | CUSTODY\_VAULT X |
+| SUSPENSE\_REFUND\_FAILED | 불일치 환불 전송 실패 | REFUND\_PAYABLE X | SUSPENSE X |
 | PAYMENT\_REVERTED | 리오그로 입금 소실 | MERCHANT\_PAYABLE A−F, FEE\_REVENUE F | CUSTODY\_DEPOSIT A |
 
 ### 5.3 계산 규칙
@@ -115,8 +117,9 @@ A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정�
 - 수수료 F는 A × fee\_rate\_bps ÷ 10000의 소수점 이하를 버린 값이다.
 - 부분 환불의 환급 수수료 f는 F × R ÷ A의 소수점 이하를 버린 값이다. 마지막 환불로 누적 환불액이 A에 도달하면 남은 수수료 전부를 환급한다.
 - 한 분개 묶음의 차변 합과 대변 합이 다르면 저장을 거부한다.
-- 같은 원인으로 같은 분개가 두 번 기록되지 않도록 ledger\_txn의 (txn\_type, ref\_type, ref\_id, attempt) 유일 제약을 사용한다. attempt는 정산 지급 회차이며, 정산 지급 분개(SETTLEMENT\_CONFIRMED, PAYOUT\_COMPLETED, PAYOUT\_FAILED) 외에는 항상 0이다.
+- 같은 원인으로 같은 분개가 두 번 기록되지 않도록 ledger\_txn의 (txn\_type, ref\_type, ref\_id, attempt) 유일 제약을 사용한다. attempt는 정산 지급 회차와 불일치 환불 회차이며, 정산 지급 분개(SETTLEMENT\_CONFIRMED, PAYOUT\_COMPLETED, PAYOUT\_FAILED)와 불일치 환불 분개(SUSPENSE\_TO\_REFUND, SUSPENSE\_REFUND\_COMPLETED, SUSPENSE\_REFUND\_FAILED) 외에는 항상 0이다.
 - 지급이 실패해 재시도하면 PAYOUT\_FAILED로 MERCHANT\_PAYABLE에 돌아간 지급액을 다음 회차의 SETTLEMENT\_CONFIRMED로 다시 묶는다. 같은 회차의 PAYOUT\_COMPLETED 또는 PAYOUT\_FAILED가 그 회차를 끝낸다.
+- 불일치 환불이 실패하면 SUSPENSE\_REFUND\_FAILED로 미확인 입금(SUSPENSE)에 되돌리고, 운영자가 다시 환불하면 다음 회차의 SUSPENSE\_TO\_REFUND로 다시 묶는다.
 - 수탁 지갑에서 직접 환불할 잔액이 부족하면 수집이 끝날 때까지 출금을 대기시킨다.
 
 ## 6. API 명세
@@ -245,7 +248,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | GET | /admin/v1/dashboard/summary | 일 거래액, 미해결 불일치, 정산 대기 금액, 체인 지연 | 운영자 | ADM-10 |
 | GET | /admin/v1/audit-logs | 감사 로그 조회 | 승인자 | ADM-11 |
 
-불일치 해결 요청의 resolutionType은 MANUAL\_MATCH, REFUND, REVERSAL, ASSIGN\_TO\_MERCHANT, NO\_ACTION 중 하나이며, 원장에 영향을 주는 유형은 5.2의 분개를 함께 기록한다.
+불일치 해결 요청의 resolutionType은 MANUAL\_MATCH, REFUND, REVERSAL, ASSIGN\_TO\_MERCHANT, NO\_ACTION 중 하나이며, 원장에 영향을 주는 유형은 5.2의 분개를 함께 기록한다. REFUND는 돌려보낼 주소(refundAddress)를 함께 받는다.
 
 ## 7. 이벤트 설계
 
@@ -339,13 +342,13 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 
 ### 8.5 출금
 
-1. 환불 접수 또는 정산 확정 시 withdrawal 행을 REQUESTED로 만든다. (source\_type, source\_id) 유일 제약으로 중복 생성을 막는다(CHN-06).
+1. 환불 접수, 정산 확정, 불일치 환불 조치 시 withdrawal 행을 REQUESTED로 만든다(source\_type REFUND, SETTLEMENT, MISMATCH). (source\_type, source\_id) 유일 제약으로 중복 생성을 막는다(CHN-06).
 2. 출금 워커는 지갑당 하나만 동작한다. wallet\_nonce 행을 잠그고 nonce를 배정한 뒤 트랜잭션에 서명한다.
 3. 서명한 트랜잭션과 해시를 SIGNED 상태로 먼저 저장하고 커밋한 다음 전송한다. 전송 후 SENT로 바꾼다.
 4. 저장과 전송 사이에 중단되면 재기동 시 저장된 서명 트랜잭션을 그대로 다시 전송한다. 같은 nonce이므로 두 번 실행되지 않는다.
-5. 스캐너가 WITHDRAWAL 전송을 확정하면 CONFIRMED로 바꾸고 REFUND\_COMPLETED 또는 PAYOUT\_COMPLETED 분개를 기록한다.
+5. 스캐너가 WITHDRAWAL 전송을 확정하면 CONFIRMED로 바꾸고 REFUND\_COMPLETED, PAYOUT\_COMPLETED, SUSPENSE\_REFUND\_COMPLETED 중 원천에 맞는 분개를 기록한다.
 6. 영수증이 실패로 확정되면 FAILED로 바꾸고 실패 분개를 기록한다.
-   정산 지급 재시도는 같은 출금 행을 FAILED에서 REQUESTED로 되돌리고 서명 트랜잭션, nonce, 해시를 지워 새로 서명하게 한다. 원천 1건에 출금 행은 계속 1건이다.
+   정산 지급 재시도와 불일치 환불 재시도는 같은 출금 행을 FAILED에서 REQUESTED로 되돌리고 서명 트랜잭션, nonce, 해시를 지워 새로 서명하게 한다. 원천 1건에 출금 행은 계속 1건이다.
 7. 일정 시간 확정되지 않은 SENT 건은 운영자 확인 대상으로 올린다. 같은 nonce로 수수료를 올려 재전송하는 기능은 3단계에서 구현한다(CHN-07).
 
 ### 8.6 RPC 장애 대응
@@ -410,7 +413,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 
 | 스텝 | 구성 | 내용 | 등록하는 불일치 |
 | --- | --- | --- | --- |
-| 1. openRunStep | 태스크릿 | recon\_run 행을 만든다 |  |
+| 1. openRunStep | 태스크릿 | recon\_run 행을 만들고, 스캐너 커서의 블록 번호를 고정 블록으로 Job 실행 컨텍스트에 둔다. 커서가 없으면 실패한다 |  |
 | 2. depositMatchStep | 청크 1000 | 기준일에 확정된 DEPOSIT 전송마다 대응하는 PAYMENT\_APPROVED 또는 SUSPENSE\_RECEIVED 분개가 있는지 확인한다 | 과소 입금, 과다 입금, 중복 입금, 지연 입금 |
 | 3. ledgerToChainStep | 청크 1000 | 기준일의 승인 분개마다 CONFIRMED 상태의 전송이 있는지 확인한다 | 소실 트랜잭션 |
 | 4. withdrawalMatchStep | 청크 1000 | 기준일의 WITHDRAWAL 전송과 withdrawal, 완료 분개를 금액까지 대조한다 | 출금 불일치 |
@@ -421,6 +424,34 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 - 불일치는 (type, dedup\_key) 유일 제약으로 삽입한다. 재실행해도 같은 불일치가 중복 등록되지 않는다.
 - 과소·과다·중복·지연 입금의 대부분은 payment-matcher가 실시간으로 먼저 등록한다. 2번 스텝은 실시간 경로가 놓친 건을 잡는 안전망이다.
 - 5번 스텝의 잔액 조회는 대사 시작 시점의 블록 번호를 고정해 수행한다. 조회 중 들어온 입금으로 오탐이 생기지 않게 하기 위함이다.
+
+#### 대상과 판정
+
+- 대상은 기준일(KST)의 하루다. 2번과 4번은 전송의 감지 시각(chain\_transfer.created\_at), 3번과 6번은 결제의 승인 시각으로 기준일을 정한다.
+- 2번: 결제가 연결된 전송은 승인 분개가 있으면 일치다. 결제가 연결되지 않은 전송은 실시간 경로와 같은 규칙(입금액과 결제 금액, 만료 시각, 결제 상태)으로 과소·과다·중복·지연 입금을 판정한다. 아직 판정할 수 없는 건(만료 전의 미달 입금 등)은 대상 건수에만 넣는다.
+- 3번: 승인 결제에 CONFIRMED 상태의 DEPOSIT 전송이 연결돼 있으면 일치, DETECTED 전송만 있으면 보류, 연결된 전송이 없거나 ORPHANED면 소실 트랜잭션이다. 대사는 결제를 되돌리지 않고 소실 트랜잭션만 등록한다. 역분개는 운영자 조치다.
+- 4번: 해시가 같은 withdrawal이 있고 금액과 받는 주소가 같으며 CONFIRMED이고 원천별 완료 분개가 있으면 일치다. 아직 SIGNED·SENT면 보류, 없거나 다르면 출금 불일치다.
+- 5번 대상은 기준일에 만든 결제의 입금 주소와, 아직 확정되지 않은 수집(REQUESTED, SENT, FAILED)이 남은 입금 주소, 그리고 수탁 지갑이다. 주소별 기대 잔액은 고정 블록까지 ORPHANED가 아닌 DEPOSIT 전송 합 − 고정 블록까지 ORPHANED가 아닌 SWEEP 전송 합 + 그 주소에 이미 등록한 미감지 입금 합이다. 온체인 잔액이 기대 잔액보다 크면 차이를 미감지 입금으로 등록하고 SUSPENSE\_RECEIVED를 기록한다(CHN-04). 온체인 RPC는 트랜잭션 밖에서 호출하고, 200개 주소 단위로 결과를 기록한다.
+- 5번의 원장 잔액 비교(REC-06)는 입금 주소 잔액 합과 CUSTODY\_DEPOSIT, 수탁 지갑 잔액과 CUSTODY\_VAULT의 차이를 로그로 남긴다. 주소 단위로 원인을 특정할 수 없으므로 불일치로 등록하지 않는다.
+- 대상 건수는 각 스텝이 확인한 건수의 합이다. 이미 등록된 같은 원인의 불일치를 다시 만나면 새로 만들지 않고 불일치 건수와 금액에만 더한다. 그래서 같은 날을 다시 대사해도 같은 결과 요약이 나온다.
+
+#### dedup\_key 구성 규칙
+
+| 불일치 유형 | dedup\_key | 근거 |
+| --- | --- | --- |
+| 과소·과다·중복·지연 입금 | transfer:{chain\_transfer.id} | 전송 1건이 원인 1건이다. 실시간 경로와 같은 키라 실시간 등록분과 겹치지 않는다 |
+| 소실 트랜잭션 | transfer:{chain\_transfer.id}, 연결된 전송이 없으면 payment:{payment.id} | 리오그로 사라진 전송 단위. 실시간 경로(리오그 처리)와 같은 키 |
+| 출금 불일치 | transfer:{chain\_transfer.id} | WITHDRAWAL 전송 1건 단위 |
+| 정산 누락 | payment:{payment.id} | 결제 1건은 한 번만 정산된다 |
+| 미감지 입금 | address:{입금 주소}:{기준일} | 같은 주소에서 날마다 새로 늘어난 차이를 따로 등록한다. 이전에 등록한 차이는 기대 잔액에 넣어 다시 등록하지 않는다 |
+
+#### 불일치 처리
+
+- 상태는 OPEN에서 담당자 지정으로 INVESTIGATING, 조치 기록으로 RESOLVED가 된다. 조사 중에 담당자를 바꾸면 담당자만 바뀐다. RESOLVED는 끝 상태다. 대사와 실시간 경로는 불일치를 해결 처리하지 않는다.
+- MANUAL\_MATCH와 ASSIGN\_TO\_MERCHANT는 SUSPENSE\_TO\_MERCHANT를 기록한다. 수수료는 결제 가맹점의 수수료율로 5.3대로 계산한다.
+- REFUND는 SUSPENSE\_TO\_REFUND와 불일치 환불 출금(source\_type MISMATCH)을 만들고, 전송이 확정될 때까지 INVESTIGATING으로 둔다. 확정되면 SUSPENSE\_REFUND\_COMPLETED와 함께 RESOLVED가 되고, 실패하면 SUSPENSE\_REFUND\_FAILED로 되돌린다. 다시 환불하면 같은 출금 행을 같은 주소로 다시 보낸다.
+- REVERSAL은 결제가 아직 APPROVED면 실시간 리오그 처리와 같이 PAYMENT\_REVERTED를 기록하고 결제를 REQUESTED로 되돌리고 payment.reverted를 발행한다. 이미 되돌려졌으면 조치만 기록한다.
+- 해결하면 mismatch.resolved 이벤트를 발행한다.
 
 ### 9.6 dailyStatJob
 

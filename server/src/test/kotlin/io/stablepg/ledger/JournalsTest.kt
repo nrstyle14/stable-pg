@@ -25,7 +25,7 @@ class JournalsTest {
     private val x = big(300_000)
     private val fx = FeeCalculator.fee(x, 250) // 7,500
 
-    /** 분개 12종 각각에 대해, 팩토리로 만든 묶음과 설계 5.2 표에서 옮겨 적은 기대 행. */
+    /** 분개 14종 각각에 대해, 팩토리로 만든 묶음과 설계 5.2 표에서 옮겨 적은 기대 행. */
     private val cases: Map<JournalType, Pair<Journal, List<JournalLine>>> = mapOf(
         JournalType.PAYMENT_APPROVED to (
             Journals.paymentApproved(1, merchant, a, f) to listOf(
@@ -104,10 +104,22 @@ class JournalsTest {
                 line(CUSTODY_DEPOSIT, CR, a),
             )
             ),
+        JournalType.SUSPENSE_REFUND_COMPLETED to (
+            Journals.suspenseRefundCompleted(9, x) to listOf(
+                line(REFUND_PAYABLE, DR, x),
+                line(CUSTODY_VAULT, CR, x),
+            )
+            ),
+        JournalType.SUSPENSE_REFUND_FAILED to (
+            Journals.suspenseRefundFailed(9, x) to listOf(
+                line(REFUND_PAYABLE, DR, x),
+                line(SUSPENSE, CR, x),
+            )
+            ),
     )
 
     @Test
-    fun `TC-LED-01 분개 12종을 각각 만들면 모든 묶음의 차변 합과 대변 합이 같다`() {
+    fun `TC-LED-01 분개 14종을 각각 만들면 모든 묶음의 차변 합과 대변 합이 같다`() {
         assertThat(cases.keys).containsExactlyInAnyOrder(*JournalType.entries.toTypedArray())
         cases.values.forEach { (journal, _) ->
             assertThat(journal.debitTotal).describedAs(journal.type.name).isEqualTo(journal.creditTotal)
@@ -140,7 +152,7 @@ class JournalsTest {
     }
 
     @Test
-    fun `TC-LED-06 분개 12종의 계정, 차대, 금액이 설계 5_2 표와 일치한다`() {
+    fun `TC-LED-06 분개 14종의 계정, 차대, 금액이 설계 5_2 표와 일치한다`() {
         cases.forEach { (type, case) ->
             val (journal, expected) = case
             assertThat(journal.type).isEqualTo(type)
@@ -163,6 +175,8 @@ class JournalsTest {
             JournalType.SUSPENSE_RECEIVED to RefType.MISMATCH,
             JournalType.SUSPENSE_TO_MERCHANT to RefType.MISMATCH,
             JournalType.SUSPENSE_TO_REFUND to RefType.MISMATCH,
+            JournalType.SUSPENSE_REFUND_COMPLETED to RefType.MISMATCH,
+            JournalType.SUSPENSE_REFUND_FAILED to RefType.MISMATCH,
         )
         assertThat(JournalType.entries.associateWith { it.refType }).isEqualTo(expected)
     }

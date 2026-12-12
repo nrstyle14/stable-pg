@@ -60,6 +60,9 @@ interface ChainRpcClient {
     /** owner의 ERC-20 잔액(최신 블록). */
     fun tokenBalance(token: String, owner: String): BigInteger
 
+    /** 블록 번호 시점의 ERC-20 잔액. 대사가 잔액 조회 시점을 고정할 때 쓴다(설계 9.5의 5번). */
+    fun tokenBalanceAt(token: String, owner: String, blockNumber: Long): BigInteger
+
     /** EIP-1559 수수료 추정값. */
     fun gasFees(): GasFees
 
@@ -152,9 +155,16 @@ class JsonRpcChainClient(
     override fun transactionCount(address: String, pending: Boolean): BigInteger =
         hexToBig(call("eth_getTransactionCount", listOf(address.lowercase(), if (pending) "pending" else "latest")).asText())
 
-    override fun tokenBalance(token: String, owner: String): BigInteger {
+    override fun tokenBalance(token: String, owner: String): BigInteger = balanceOf(token, owner, "latest")
+
+    override fun tokenBalanceAt(token: String, owner: String, blockNumber: Long): BigInteger {
+        require(blockNumber >= 0) { "블록 번호는 음수일 수 없습니다" }
+        return balanceOf(token, owner, toHex(blockNumber))
+    }
+
+    private fun balanceOf(token: String, owner: String, block: String): BigInteger {
         val data = BALANCE_OF_SELECTOR + owner.lowercase().removePrefix("0x").padStart(64, '0')
-        val result = call("eth_call", listOf(mapOf("to" to token.lowercase(), "data" to data), "latest")).asText().removePrefix("0x")
+        val result = call("eth_call", listOf(mapOf("to" to token.lowercase(), "data" to data), block)).asText().removePrefix("0x")
         return if (result.isEmpty()) BigInteger.ZERO else BigInteger(result, 16)
     }
 

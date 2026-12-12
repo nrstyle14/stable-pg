@@ -52,7 +52,20 @@ interface SweepService {
      * 바꾼 수집이 없으면 false.
      */
     fun confirm(depositAddress: String, txHash: String, sweptAmount: BigInteger): Boolean
+
+    /**
+     * 주소별로 upToBlock 이하 블록에 들어간 수집 전송(무효화되지 않은 SWEEP 전송)의 합계. 대사(설계 9.5의 5번)가 쓴다.
+     * 수집 상태가 아니라 전송의 블록으로 자른다. 고정 블록 뒤에 확정된 수집을 빼면 그 블록의 잔액과 어긋나기 때문이다.
+     * 수집이 없는 주소는 빠진다.
+     */
+    fun sweptTotals(addresses: Collection<String>, upToBlock: Long): Map<String, BigInteger>
+
+    /** 아직 확정되지 않은(REQUESTED, SENT, FAILED) 수집을 기본키 순서로 afterId 다음부터 limit건. 미수집 입금 주소를 고를 때 쓴다. */
+    fun findUnconfirmed(afterId: Long, limit: Int): List<UnconfirmedSweep>
 }
+
+/** 확정되지 않은 수집 한 건. 주소는 소문자다. */
+data class UnconfirmedSweep(val id: Long, val paymentId: Long, val depositAddress: String)
 
 @Service
 internal class DefaultSweepService(
@@ -78,6 +91,11 @@ internal class DefaultSweepService(
         ledger.record(Journals.sweepConfirmed(sweep.id, sweptAmount))
         return true
     }
+
+    override fun sweptTotals(addresses: Collection<String>, upToBlock: Long): Map<String, BigInteger> =
+        store.sweptTotals(addresses.map { it.lowercase() }, upToBlock)
+
+    override fun findUnconfirmed(afterId: Long, limit: Int): List<UnconfirmedSweep> = store.findUnconfirmed(afterId, limit)
 }
 
 internal data class SweepRow(
@@ -121,6 +139,32 @@ internal class SweepStore(private val jdbc: JdbcTemplate, private val clock: Clo
     fun find(id: Long): SweepRow? = jdbc.query("$SELECT WHERE id = ?", ::map, id).firstOrNull()
 
     /** ix_sweep_status를 탄다. */
+    // ix_sweep_address
+    /** ix_sweep_address로 수집을 찾고 해시로 전송(uk_transfer_log)을 붙인다. chain_transfer에는 from_address 인덱스가 없다. */
+    fun sweptTotals(addresses: List<String>, upToBlock: Long): Map<String, BigInteger> {
+        if (addresses.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, BigInteger>()
+        jdbc.query(
+            """
+            SELECT s.deposit_address, SUM(t.amount) AS total
+              FROM (SELECT DISTINCT deposit_address, tx_hash FROM sweep
+                     WHERE deposit_address IN (${addresses.joinToString(",") { "?" }}) AND tx_hash IS NOT NULL) s
+              JOIN chain_transfer t ON t.tx_hash = s.tx_hash AND t.from_address = s.deposit_address
+             WHERE t.direction = 'SWEEP' AND t.status <> 'ORPHANED' AND t.block_number <= ?
+             GROUP BY s.deposit_address
+            """.trimIndent(),
+            { rs -> result[rs.getString("deposit_address").lowercase()] = rs.getBigDecimal("total").toBigIntegerExact() },
+            *addresses.toTypedArray(), upToBlock,
+        )
+        return result
+    }
+
+    fun findUnconfirmed(afterId: Long, limit: Int): List<UnconfirmedSweep> = jdbc.query(
+        "SELECT id, payment_id, deposit_address FROM sweep WHERE id > ? AND status <> 'CONFIRMED' ORDER BY id LIMIT ?",
+        { rs, _ -> UnconfirmedSweep(rs.getLong("id"), rs.getLong("payment_id"), rs.getString("deposit_address").lowercase()) },
+        afterId, limit,
+    )
+
     fun findByStatus(status: SweepStatus, limit: Int): List<SweepRow> =
         jdbc.query("$SELECT WHERE status = ? ORDER BY id LIMIT ?", ::map, status.name, limit)
 

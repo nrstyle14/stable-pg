@@ -38,6 +38,10 @@ internal interface PaymentLockRepository : JpaRepository<Payment, Long> {
     @Query("select p from Payment p where p.depositAddress = :address")
     fun lockByDepositAddress(@Param("address") address: String): Payment?
 
+    /** 결제 ID로 행을 잠근다. 불일치 조치가 결제를 되돌릴 때 쓴다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.id = :id")
+    fun lockById(@Param("id") id: Long): Payment?
 }
 
 internal interface PaymentStatusHistoryRepository : JpaRepository<PaymentStatusHistory, Long>

@@ -19,7 +19,7 @@ import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
 /** 출금의 원천(withdrawal.source_type). */
-enum class WithdrawalSource { REFUND, SETTLEMENT }
+enum class WithdrawalSource { REFUND, SETTLEMENT, MISMATCH }
 
 /**
  * 출금 상태(CHN-06). 전이는 이 표로만 한다.
@@ -97,6 +97,9 @@ interface WithdrawalService {
      * FAILED가 아니면 [IllegalStateException]을 던진다.
      */
     fun retry(source: WithdrawalSource, sourceId: Long): WithdrawalView
+
+    /** 이 트랜잭션 해시로 보낸 출금. 없으면 null. 대사(설계 9.5의 4번)가 쓴다. */
+    fun findByTxHash(txHash: String): WithdrawalView?
 }
 
 /** 출금 받는 주소로 쓸 수 없는 주소. */
@@ -154,6 +157,8 @@ internal class DefaultWithdrawalService(
         return store.find(withdrawal.id)!!
     }
 
+    override fun findByTxHash(txHash: String): WithdrawalView? = store.findByTxHash(txHash.lowercase())
+
     companion object {
         private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
         private const val ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -207,6 +212,9 @@ internal class WithdrawalStore(private val jdbc: JdbcTemplate, private val clock
         jdbc.query("$SELECT WHERE source_type = ? AND source_id = ? FOR SHARE", ::map, source.name, sourceId).firstOrNull()
 
     /** ix_withdrawal_status를 탄다. */
+    // ix_withdrawal_tx
+    fun findByTxHash(txHash: String): WithdrawalView? = jdbc.query("$SELECT WHERE tx_hash = ?", ::map, txHash).firstOrNull()
+
     fun findByStatus(status: WithdrawalStatus, limit: Int): List<WithdrawalView> =
         jdbc.query("$SELECT WHERE status = ? ORDER BY id LIMIT ?", ::map, status.name, limit)
 

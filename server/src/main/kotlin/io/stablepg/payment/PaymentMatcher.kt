@@ -48,6 +48,7 @@ internal class DepositMatcher(
     private val mismatches: MismatchService,
     private val merchants: MerchantService,
     private val events: EventRecorder,
+    private val reverter: PaymentReverter,
     private val jdbc: JdbcTemplate,
     private val clock: Clock,
 ) {
@@ -121,16 +122,10 @@ internal class DepositMatcher(
                 }
             }
             PaymentStatus.APPROVED -> {
-                if (!status.changeStatus(p.id, PaymentStatus.APPROVED, PaymentStatus.REQUESTED, "리오그로 승인 입금 소실 tx=${t.txHash}", Actor.System)) return
-                ledger.record(Journals.paymentReverted(p.id, p.merchantId, p.amount, p.feeAmount))
+                val reason = "리오그로 승인 입금 소실 tx=${t.txHash}"
+                if (!reverter.revert(p.id, p.paymentKey, p.merchantId, p.orderNo, p.amount, p.feeAmount, t.txHash, reason)) return
                 mismatches.open(mismatch(MismatchType.LOST_TRANSACTION, p, t, p.amount))
-                jdbc.update("UPDATE payment SET fee_amount = 0, approved_at = NULL, updated_at = ? WHERE id = ?", utc(now()), p.id)
                 transfers.unlinkPayment(t.transferId, p.id)
-                events.record(
-                    EventType.PAYMENT_REVERTED,
-                    p.paymentKey,
-                    mapOf("merchantId" to p.merchantId, "paymentKey" to p.paymentKey, "orderNo" to p.orderNo, "amount" to p.amount.toString(), "txHash" to t.txHash),
-                )
             }
             else -> {
                 // 환불이 진행된 결제는 전이 표상 되돌릴 수 없다. 불일치만 등록하고 운영자가 처리한다.

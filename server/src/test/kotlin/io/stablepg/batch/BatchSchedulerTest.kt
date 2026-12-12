@@ -55,10 +55,15 @@ class BatchSchedulerTest {
     }
 
     @Test
-    fun `운영 스케줄은 만료 매분, 정산 매일 01시, 이력 정리 매시 30분 15초다`() {
+    fun `운영 스케줄은 만료 매분, 정산 매일 01시, 대사 매일 02시, 이력 정리 매시 30분 15초다`() {
         val tasks = BatchScheduler.defaultTasks(org.mockito.Mockito.mock(BatchSchedules::class.java), org.mockito.Mockito.mock(BatchHistoryCleaner::class.java))
         assertThat(tasks.associate { it.name to it.cron }).containsExactlyInAnyOrderEntriesOf(
-            mapOf("paymentExpire" to "0 * * * * *", "settlement" to "0 0 1 * * *", "purgeHistory" to "15 30 * * * *"),
+            mapOf(
+                "paymentExpire" to "0 * * * * *",
+                "settlement" to "0 0 1 * * *",
+                "reconciliation" to "0 0 2 * * *",
+                "purgeHistory" to "15 30 * * * *",
+            ),
         )
     }
 

@@ -41,7 +41,7 @@ enum class LedgerAccount(val nature: AccountNature) {
 /** ledger_txn.ref_type. 분개의 원인이 된 건이 어느 테이블에 있는지 나타낸다. */
 enum class RefType { PAYMENT, REFUND, SETTLEMENT, SWEEP, MISMATCH }
 
-/** 설계 문서 5.2의 분개 12종. ledger_txn.txn_type에 이름 그대로 저장한다. */
+/** 설계 문서 5.2의 분개 14종. ledger_txn.txn_type에 이름 그대로 저장한다. */
 enum class JournalType(val refType: RefType) {
     PAYMENT_APPROVED(RefType.PAYMENT),
     SWEEP_CONFIRMED(RefType.SWEEP),
@@ -55,4 +55,6 @@ enum class JournalType(val refType: RefType) {
     SUSPENSE_TO_MERCHANT(RefType.MISMATCH),
     SUSPENSE_TO_REFUND(RefType.MISMATCH),
     PAYMENT_REVERTED(RefType.PAYMENT),
+    SUSPENSE_REFUND_COMPLETED(RefType.MISMATCH),
+    SUSPENSE_REFUND_FAILED(RefType.MISMATCH),
 }

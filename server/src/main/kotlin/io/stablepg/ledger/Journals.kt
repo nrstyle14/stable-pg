@@ -103,11 +103,25 @@ object Journals {
         }
     }
 
-    /** 운영자가 환불 처리. 차변 SUSPENSE X, 대변 REFUND_PAYABLE X. */
-    fun suspenseToRefund(mismatchId: Long, amount: BigInteger): Journal =
-        journal(JournalType.SUSPENSE_TO_REFUND, mismatchId) {
+    /** 운영자가 환불 처리. 차변 SUSPENSE X, 대변 REFUND_PAYABLE X. attempt는 불일치 환불 전송 회차다. */
+    fun suspenseToRefund(mismatchId: Long, amount: BigInteger, attempt: Int = 0): Journal =
+        journal(JournalType.SUSPENSE_TO_REFUND, mismatchId, attempt) {
             debit(SUSPENSE, amount)
             credit(REFUND_PAYABLE, amount)
+        }
+
+    /** 불일치 환불 전송 확정. 차변 REFUND_PAYABLE X, 대변 CUSTODY_VAULT X. */
+    fun suspenseRefundCompleted(mismatchId: Long, amount: BigInteger, attempt: Int = 0): Journal =
+        journal(JournalType.SUSPENSE_REFUND_COMPLETED, mismatchId, attempt) {
+            debit(REFUND_PAYABLE, amount)
+            credit(CUSTODY_VAULT, amount)
+        }
+
+    /** 불일치 환불 전송 실패. 차변 REFUND_PAYABLE X, 대변 SUSPENSE X. 미확인 입금으로 되돌린다. */
+    fun suspenseRefundFailed(mismatchId: Long, amount: BigInteger, attempt: Int = 0): Journal =
+        journal(JournalType.SUSPENSE_REFUND_FAILED, mismatchId, attempt) {
+            debit(REFUND_PAYABLE, amount)
+            credit(SUSPENSE, amount)
         }
 
     /** 리오그로 입금 소실. 차변 MERCHANT_PAYABLE A−F, FEE_REVENUE F, 대변 CUSTODY_DEPOSIT A. */

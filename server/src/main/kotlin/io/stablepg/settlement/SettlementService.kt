@@ -32,6 +32,9 @@ interface SettlementService {
     /** 정산 명세(STL-06)를 기본키 순서로 afterId 다음부터 limit건. */
     fun items(settlementId: Long, afterId: Long = 0, limit: Int = 1000): List<SettlementItemView>
 
+    /** 정산 명세에 들어간 결제 ID. 대사의 정산 누락 확인(설계 9.5의 6번)이 쓴다. uk_item(item_type, item_id)을 탄다. */
+    fun itemizedPayments(paymentIds: Collection<Long>): Set<Long>
+
     /**
      * 실패한 지급을 다시 보낸다(ADM-06, TC-STL-09). PAYOUT_FAILED → PAYOUT_REQUESTED.
      * 실패 분개로 MERCHANT_PAYABLE에 돌아간 지급액을 다음 회차의 SETTLEMENT_CONFIRMED로 다시 묶고, 같은 출금 행을 다시 보낸다.
@@ -103,6 +106,8 @@ internal class DefaultSettlementService(
         store.findByDate(settleDate, null, afterId, limit)
 
     override fun items(settlementId: Long, afterId: Long, limit: Int): List<SettlementItemView> = store.items(settlementId, afterId, limit)
+
+    override fun itemizedPayments(paymentIds: Collection<Long>): Set<Long> = store.itemizedPayments(paymentIds)
 
     @Transactional
     override fun retryPayout(settlementId: Long): SettlementView {

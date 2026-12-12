@@ -147,6 +147,14 @@ internal class SettlementStore(private val jdbc: JdbcTemplate, private val clock
     fun lock(id: Long): SettlementView? = jdbc.query("$SELECT WHERE id = ? FOR UPDATE", ::map, id).firstOrNull()
 
     /** 명세를 기본키 순서로 afterId 다음부터 limit건. ix_item_settlement를 탄다. */
+    fun itemizedPayments(paymentIds: Collection<Long>): Set<Long> {
+        if (paymentIds.isEmpty()) return emptySet()
+        return jdbc.queryForList(
+            "SELECT item_id FROM settlement_item WHERE item_type = 'PAYMENT' AND item_id IN (${paymentIds.joinToString(",") { "?" }})",
+            Long::class.java, *paymentIds.toTypedArray(),
+        ).toSet()
+    }
+
     fun items(settlementId: Long, afterId: Long, limit: Int): List<SettlementItemView> = jdbc.query(
         "SELECT id, settlement_id, item_type, item_id, amount, fee_amount FROM settlement_item WHERE settlement_id = ? AND id > ? ORDER BY id LIMIT ?",
         { rs, _ ->
