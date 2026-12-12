@@ -45,6 +45,24 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// 운영자 도구(입금 주소 키 생성기 등). 서버 jar에는 들어가지 않고, 테스트는 같은 코드를 쓴다.
+val tools: SourceSet by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output + sourceSets.main.get().compileClasspath
+    runtimeClasspath += sourceSets.main.get().output + sourceSets.main.get().runtimeClasspath
+}
+
+sourceSets.test {
+    compileClasspath += tools.output
+    runtimeClasspath += tools.output
+}
+
+tasks.register<JavaExec>("generateDepositKeys") {
+    description = "입금 주소용 BIP-32 시드와 m/44'/60'/0'/0 확장 공개키 짝을 새로 만들어 출력한다(테스트넷·로컬 전용)."
+    group = "tools"
+    classpath = tools.runtimeClasspath
+    mainClass.set("io.stablepg.tools.DepositKeyGeneratorKt")
+}
+
 kotlin {
     compilerOptions {
         freeCompilerArgs.addAll("-Xjsr305=strict")
@@ -58,4 +76,18 @@ tasks.withType<Test> {
 
 tasks.named<Jar>("jar") {
     enabled = false
+}
+
+// 1단계 인수 테스트(QA 7.1 대응표의 케이스와 종단 흐름). 전체 빌드에도 포함되며, 이 묶음만 따로 돌릴 때 쓴다.
+val acceptanceCases = listOf(
+    "TC-NFR-01", "TC-NFR-02", "TC-EVT-03", "TC-CHN-05", "TC-CHN-06", "TC-REC-02",
+    "TC-NFR-09", "TC-BAT-01", "TC-STL-06", "TC-LED-05", "TC-REC-14", "QA-7-2",
+)
+
+tasks.register<Test>("acceptanceTest") {
+    description = "QA 7.1 인수 테스트와 종단 흐름을 실행한다."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter { acceptanceCases.forEach { includeTestsMatching("*$it *") } }
 }

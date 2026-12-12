@@ -1,11 +1,8 @@
 package io.stablepg.support
 
-import org.web3j.crypto.Bip32ECKeyPair
+import io.stablepg.tools.DepositKeys
 import org.web3j.crypto.Credentials
 import org.web3j.crypto.Keys
-import java.math.BigInteger
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
@@ -18,14 +15,11 @@ import java.security.SecureRandom
  */
 object TestKeys {
     private val random = SecureRandom()
-    private val HARDENED = Bip32ECKeyPair.HARDENED_BIT
 
-    private val seed: ByteArray = ByteArray(32).also(random::nextBytes)
-    val seedHex: String = seed.toHex()
-
-    private val externalChain: Bip32ECKeyPair =
-        Bip32ECKeyPair.deriveKeyPair(Bip32ECKeyPair.generateKeyPair(seed), intArrayOf(44 or HARDENED, 60 or HARDENED, 0 or HARDENED, 0))
-    val xpub: String = serializePublic(externalChain)
+    /** 입금 주소 키 짝은 운영자용 생성기(deploy/generate-deposit-keys.sh)와 같은 코드로 만든다. */
+    private val deposit = DepositKeys.generate(random)
+    val seedHex: String = deposit.seedHex
+    val xpub: String = deposit.xpub
 
     private val relayer: Credentials = Credentials.create(Keys.createEcKeyPair(random))
     val relayerKeyHex: String = relayer.ecKeyPair.privateKey.toString(16).padStart(64, '0')
@@ -34,35 +28,4 @@ object TestKeys {
     private val vault: Credentials = Credentials.create(Keys.createEcKeyPair(random))
     val vaultKeyHex: String = vault.ecKeyPair.privateKey.toString(16).padStart(64, '0')
     val vaultAddress: String = vault.address.lowercase()
-
-    /** BIP-32 직렬화(xpub). 버전, 깊이, 부모 지문, 자식 번호, 체인 코드, 압축 공개키를 Base58Check로 적는다. */
-    private fun serializePublic(key: Bip32ECKeyPair): String {
-        val body = ByteBuffer.allocate(78)
-            .putInt(0x0488B21E)
-            .put(key.depth.toByte())
-            .putInt(key.parentFingerprint)
-            .putInt(key.childNumber)
-            .put(key.chainCode)
-            .put(key.publicKeyPoint.getEncoded(true))
-            .array()
-        val sha = MessageDigest.getInstance("SHA-256")
-        val checksum = sha.digest(sha.digest(body)).copyOfRange(0, 4)
-        return base58(body + checksum)
-    }
-
-    private fun base58(bytes: ByteArray): String {
-        val alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-        var n = BigInteger(1, bytes)
-        val out = StringBuilder()
-        val base = BigInteger.valueOf(58)
-        while (n.signum() > 0) {
-            val (q, r) = n.divideAndRemainder(base)
-            out.append(alphabet[r.toInt()])
-            n = q
-        }
-        bytes.takeWhile { it.toInt() == 0 }.forEach { _ -> out.append('1') }
-        return out.reverse().toString()
-    }
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 }
