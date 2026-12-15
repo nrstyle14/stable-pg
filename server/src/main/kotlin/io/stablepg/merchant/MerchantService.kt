@@ -46,4 +46,25 @@ interface MerchantService {
     fun rotateApiKey(merchantId: Long): IssuedApiKey
 
     fun findById(merchantId: Long): MerchantView?
+
+    /**
+     * 가맹점 행을 호출자의 트랜잭션이 끝날 때까지 잠근다. 같은 가맹점의 작업을 한 건씩 처리해야 할 때 쓴다.
+     * 잠근 뒤의 조회가 먼저 커밋된 작업을 보도록 트랜잭션의 첫 문장으로 부른다.
+     */
+    fun lock(merchantId: Long)
+
+    /** 가맹점 목록을 ID 순으로 afterId 다음부터 limit건(ADM-09). */
+    fun list(afterId: Long, limit: Int): List<MerchantView>
+
+    /**
+     * 수수료율과 웹훅 주소를 바꾼다(ADM-09). null인 항목은 그대로 두고, 웹훅 주소가 빈 문자열이면 지운다.
+     * 수수료율은 이후 승인되는 결제부터 적용된다.
+     */
+    fun update(merchantId: Long, feeRateBps: Int?, webhookUrl: String?): MerchantView
+
+    /** 정산 보류 플래그(STL-08). 켜면 이후 정산이 HELD가 된다. */
+    fun setSettlementHold(merchantId: Long, hold: Boolean): MerchantView
+
+    /** 정산 지갑을 바꾼다. 승인된 변경 요청만 부른다(ADM-09). 이후 확정되는 정산부터 새 주소로 지급한다. */
+    fun changeSettlementAddress(merchantId: Long, address: String): MerchantView
 }

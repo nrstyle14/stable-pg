@@ -103,6 +103,22 @@ internal class RefundStore(private val jdbc: JdbcTemplate) {
         ) == 1
     }
 
+    /** 승인 대기 환불을 승인자 표기와 함께 SENDING으로 바꾼다. */
+    fun approve(id: Long, approvedBy: String, now: Instant): Boolean {
+        RefundStatus.PENDING_APPROVAL.transitionTo(RefundStatus.SENDING)
+        return jdbc.update(
+            "UPDATE refund SET status = ?, approved_by = ?, updated_at = ? WHERE id = ? AND status = ?",
+            RefundStatus.SENDING.name, approvedBy, utc(now), id, RefundStatus.PENDING_APPROVAL.name,
+        ) == 1
+    }
+
+    /**
+     * 가맹점이 since 이후 접수한 환불 건수(PAY-10의 반복 건수 기준). 상태와 관계없이 센다.
+     * uk_refund_idem(merchant_id, ...)의 가맹점 구간을 읽고 접수 시각으로 거른다.
+     */
+    fun countSince(merchantId: Long, since: Instant): Int =
+        jdbc.queryForObject("SELECT COUNT(*) FROM refund WHERE merchant_id = ? AND created_at >= ?", Int::class.java, merchantId, utc(since))!!
+
     private fun sum(column: String, paymentId: Long, statuses: Set<RefundStatus>): BigInteger {
         val placeholders = statuses.joinToString(",") { "?" }
         val amounts = jdbc.query(

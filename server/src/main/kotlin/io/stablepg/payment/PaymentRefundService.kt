@@ -27,6 +27,9 @@ interface PaymentRefundService {
     /** 결제 ID로 찾는다. 환불 처리기가 쓴다. */
     fun findById(paymentId: Long): RefundablePayment?
 
+    /** 결제 키로 가맹점 ID를 찾는다. 백오피스 환불 요청이 쓴다. uk_payment_key를 탄다. */
+    fun merchantOf(paymentKey: String): Long?
+
     /** 상태를 최신 값으로 잠가 읽는다. 예약이 실패한 원인(상태인지 한도인지)을 가릴 때 쓴다. */
     fun lockStatus(paymentId: Long): PaymentStatus
 
@@ -57,6 +60,9 @@ internal class JdbcPaymentRefundService(
 
     override fun find(merchantId: Long, paymentKey: String): RefundablePayment? =
         jdbc.query("$SELECT WHERE merchant_id = ? AND payment_key = ?", ::map, merchantId, paymentKey).firstOrNull()
+
+    override fun merchantOf(paymentKey: String): Long? =
+        jdbc.queryForList("SELECT merchant_id FROM payment WHERE payment_key = ?", Long::class.java, paymentKey).firstOrNull()
 
     override fun findById(paymentId: Long): RefundablePayment? =
         jdbc.query("$SELECT WHERE id = ?", ::map, paymentId).firstOrNull()

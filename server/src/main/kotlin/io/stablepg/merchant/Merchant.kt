@@ -6,10 +6,15 @@ import jakarta.persistence.GeneratedValue
 import jakarta.persistence.GenerationType
 import jakarta.persistence.Id
 import jakarta.persistence.Table
+import org.hibernate.annotations.DynamicUpdate
 import java.time.Instant
 
-/** merchant 테이블. API 키는 해시만, 서명 비밀키는 암호문만 담는다. 패키지 밖에는 [MerchantView]로만 내보낸다. */
+/**
+ * merchant 테이블. API 키는 해시만, 서명 비밀키는 암호문만 담는다. 패키지 밖에는 [MerchantView]로만 내보낸다.
+ * 바꾼 컬럼만 갱신한다. 모든 컬럼을 쓰면 수수료율 변경이 동시에 걸린 정산 보류나 지갑 변경을 이전 값으로 덮어쓴다.
+ */
 @Entity
+@DynamicUpdate
 @Table(name = "merchant")
 internal class Merchant(
     @Column(name = "name", nullable = false, length = 100)

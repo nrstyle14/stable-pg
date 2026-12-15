@@ -3,8 +3,9 @@ package io.stablepg.refund
 /**
  * 환불 상태(PAY-09). 전이는 이 표로만 한다.
  *
- * - REQUESTED → SENDING: 접수와 함께 한도를 예약하고 출금을 만들었다. 승인 통제(PAY-10)는 WP-16에서 PENDING_APPROVAL을 거치게 한다.
- * - REQUESTED → PENDING_APPROVAL → SENDING·REJECTED: 승인 통제 대상. WP-16에서 쓴다.
+ * - REQUESTED → SENDING: 접수와 함께 한도를 예약하고 출금을 만들었다.
+ * - REQUESTED → PENDING_APPROVAL → SENDING·REJECTED: 승인 통제(PAY-10) 대상. 한도만 예약하고 승인을 기다린다.
+ *   승인되면 분개·출금과 함께 SENDING, 반려되면 예약을 되돌리고 REJECTED가 된다.
  * - SENDING → COMPLETED·FAILED: 출금이 확정되거나 실패 영수증으로 끝났다.
  */
 enum class RefundStatus {

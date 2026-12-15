@@ -34,6 +34,8 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.86")
     // EIP-7702 위임 서명과 타입 4 트랜잭션 인코딩(설계 8.4)
     implementation("org.web3j:crypto:6.1.0")
+    // 백오피스 계정 비밀번호 해시(BCrypt). Spring Security 전체가 아니라 암호화 모듈만 쓴다.
+    implementation("org.springframework.security:spring-security-crypto")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

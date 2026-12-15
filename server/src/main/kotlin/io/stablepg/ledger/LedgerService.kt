@@ -32,3 +32,28 @@ interface LedgerService {
      */
     fun balance(account: LedgerAccount, merchantId: Long? = null): BigInteger
 }
+
+/** 원장 조회 전용 공개 서비스. 백오피스 결제 상세(ADM-03)가 분개 내역을 보여 줄 때 쓴다. 기록하는 기능은 없다. */
+interface LedgerQueryService {
+    /** 원인(ref_type, ref_id)들의 분개 묶음과 분개 행. ix_ledger_ref, ix_entry_txn을 탄다. */
+    fun journals(refType: String, refIds: Collection<Long>): List<JournalView>
+}
+
+@org.springframework.stereotype.Service
+internal class DefaultLedgerQueryService(private val store: LedgerStore) : LedgerQueryService {
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    override fun journals(refType: String, refIds: Collection<Long>): List<JournalView> =
+        if (refIds.isEmpty()) emptyList() else refIds.chunked(1000).flatMap { store.journals(refType, it) }
+}
+
+data class JournalEntryView(val account: String, val merchantId: Long?, val side: String, val amount: BigInteger)
+
+data class JournalView(
+    val id: Long,
+    val txnType: String,
+    val refType: String,
+    val refId: Long,
+    val attempt: Int,
+    val createdAt: java.time.Instant,
+    val entries: List<JournalEntryView>,
+)

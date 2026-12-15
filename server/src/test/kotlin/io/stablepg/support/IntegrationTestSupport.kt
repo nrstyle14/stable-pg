@@ -31,6 +31,8 @@ abstract class IntegrationTestSupport {
             // 서명 비밀키 암호화 키는 형식을 검사하므로 실행마다 무작위 32바이트를 만든다. 실제 키가 아니다.
             System.setProperty("SIGNING_SECRET_KEK", Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)))
             // 입금 주소 파생용 확장 공개키와 서명 모듈의 시드. 같은 무작위 시드에서 만든 짝이다.
+            // 백오피스 토큰 서명키는 32바이트 이상이어야 하므로 실행마다 무작위로 만든다. 실제 키가 아니다.
+            System.setProperty("ADMIN_JWT_SECRET", Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)))
             System.setProperty("DEPOSIT_XPUB", TestKeys.xpub)
             System.setProperty("DEPOSIT_SEED", TestKeys.seedHex)
             System.setProperty("RELAYER_PRIVATE_KEY", TestKeys.relayerKeyHex)

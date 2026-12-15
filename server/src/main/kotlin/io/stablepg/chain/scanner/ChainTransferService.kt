@@ -28,10 +28,17 @@ interface ChainTransferService {
 
     /** 이 트랜잭션의 CONFIRMED 상태 WITHDRAWAL 전송. 없으면 null. 한 트랜잭션에 여러 건이면 예외를 던진다. */
     fun confirmedWithdrawal(txHash: String): ConfirmedTransfer?
+
+    /** 트랜잭션 해시의 전송에 연결된 결제 ID(백오피스 결제 검색, DB 설계 9.3). uk_transfer_log를 탄다. */
+    fun paymentIdsByTxHash(txHash: String): List<Long>
 }
 
 @Service
 internal class JdbcChainTransferService(private val jdbc: JdbcTemplate) : ChainTransferService {
+
+    override fun paymentIdsByTxHash(txHash: String): List<Long> = jdbc.queryForList(
+        "SELECT DISTINCT payment_id FROM chain_transfer WHERE tx_hash = ? AND payment_id IS NOT NULL", Long::class.java, txHash.lowercase(),
+    )
 
     override fun paymentOf(transferId: Long): Long? = jdbc.query(
         "SELECT payment_id FROM chain_transfer WHERE id = ?",

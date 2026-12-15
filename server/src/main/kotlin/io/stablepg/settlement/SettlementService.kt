@@ -1,6 +1,8 @@
 package io.stablepg.settlement
 
 import io.stablepg.chain.withdrawal.InvalidWithdrawalAddressException
+import io.stablepg.common.error.ErrorCode
+import io.stablepg.common.error.StablePgException
 import io.stablepg.chain.withdrawal.WithdrawalService
 import io.stablepg.chain.withdrawal.WithdrawalSource
 import io.stablepg.event.EventRecorder
@@ -41,6 +43,18 @@ interface SettlementService {
      * PAYOUT_FAILED가 아니면 [IllegalStateException]을 던진다.
      */
     fun retryPayout(settlementId: Long): SettlementView
+
+    /** 정산 목록(ADM-06). 기준일·가맹점·상태로 거르고 ID 순으로 afterId 다음부터 limit건. */
+    fun search(settleDate: LocalDate?, merchantId: Long?, status: SettlementStatus?, afterId: Long, limit: Int): List<SettlementView>
+
+    /**
+     * 보류 해제(STL-08). 승인된 해제 요청만 호출자의 트랜잭션 안에서 부른다. 요청 대상 정산이 아직 HELD여야 한다.
+     * 그 가맹점의 보류 플래그를 끄고, 가맹점의 HELD 정산을 모두 CONFIRMED로 바꿔
+     * SETTLEMENT_CONFIRMED 분개, 지급 출금, settlement.confirmed Outbox를 기록한다. 정산 지갑으로 출금할 수 없으면 HELD로 남긴다.
+     * @return CONFIRMED로 바꾼 정산 ID
+     * @throws io.stablepg.common.error.StablePgException 대상 정산이 HELD가 아니면 INVALID_STATUS(승인도 되돌려진다)
+     */
+    fun release(settlementId: Long): List<Long>
 }
 
 /**
@@ -112,13 +126,34 @@ internal class DefaultSettlementService(
     @Transactional
     override fun retryPayout(settlementId: Long): SettlementView {
         val settlement = store.lock(settlementId) ?: throw IllegalStateException("정산이 없습니다: $settlementId")
-        check(settlement.status == SettlementStatus.PAYOUT_FAILED) { "지급이 실패한 정산만 다시 보낼 수 있습니다: status=${settlement.status}" }
+        if (settlement.status != SettlementStatus.PAYOUT_FAILED) {
+            throw StablePgException(ErrorCode.INVALID_STATUS, "지급이 실패한 정산만 다시 보낼 수 있습니다: ${settlement.status}")
+        }
         val attempt = ledger.count(JournalType.SETTLEMENT_CONFIRMED, settlementId)
         check(store.changeStatus(settlementId, SettlementStatus.PAYOUT_FAILED, SettlementStatus.PAYOUT_REQUESTED))
         ledger.record(Journals.settlementConfirmed(settlementId, settlement.merchantId, settlement.payoutAmount, attempt))
         withdrawals.retry(WithdrawalSource.SETTLEMENT, settlementId)
         log.info("정산 지급 재시도: settlementId={} attempt={}", settlementId, attempt)
         return store.find(settlementId)!!
+    }
+
+    @Transactional(readOnly = true)
+    override fun search(settleDate: LocalDate?, merchantId: Long?, status: SettlementStatus?, afterId: Long, limit: Int): List<SettlementView> =
+        store.search(settleDate, merchantId, status, afterId, limit)
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    override fun release(settlementId: Long): List<Long> {
+        val target = store.lock(settlementId) ?: throw StablePgException(ErrorCode.RESOURCE_NOT_FOUND, "정산을 찾을 수 없습니다.")
+        if (target.status != SettlementStatus.HELD) {
+            // 같은 가맹점의 앞선 해제 승인으로 이미 지급됐거나, 상태가 바뀐 요청이다. 다시 건 보류를 풀지 않도록 거절한다.
+            throw StablePgException(ErrorCode.INVALID_STATUS, "보류 중인 정산이 아닙니다: ${target.status}")
+        }
+        val merchantId = target.merchantId
+        merchants.setSettlementHold(merchantId, false)
+        return store.heldIds(merchantId).filter { id ->
+            val s = store.lock(id) ?: return@filter false
+            s.status == SettlementStatus.HELD && payout(s) == SettlementStatus.CONFIRMED
+        }.also { log.info("정산 보류 해제: merchantId={} 지급 개시 {}건", merchantId, it.size) }
     }
 
     @Transactional
@@ -206,11 +241,20 @@ internal class DefaultSettlementService(
 
         val merchant = merchants.findById(s.merchantId) ?: throw IllegalStateException("가맹점이 없습니다: ${s.merchantId}")
         if (merchant.settlementHold) return move(s, SettlementStatus.HELD)
+        return payout(s)
+    }
+
+    /**
+     * 지급 개시. CALCULATED 또는 HELD 정산을 CONFIRMED로 바꾸고 분개·출금·Outbox를 기록한다.
+     * 정산 지갑으로 출금할 수 없으면 HELD로 둔다(이미 HELD면 그대로).
+     */
+    private fun payout(s: SettlementView): SettlementStatus {
+        val merchant = merchants.findById(s.merchantId) ?: throw IllegalStateException("가맹점이 없습니다: ${s.merchantId}")
         val to = try {
             withdrawals.checkDestination(merchant.settlementAddress)
         } catch (e: InvalidWithdrawalAddressException) {
             log.error("정산 지갑으로 출금할 수 없어 보류합니다: settlementId={} merchantId={} reason={}", s.id, s.merchantId, e.message)
-            return move(s, SettlementStatus.HELD)
+            return if (s.status == SettlementStatus.HELD) SettlementStatus.HELD else move(s, SettlementStatus.HELD)
         }
 
         move(s, SettlementStatus.CONFIRMED)

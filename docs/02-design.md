@@ -130,7 +130,7 @@ A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정�
 - 금액은 토큰 최소 단위의 정수를 문자열로 주고받는다.
 - 가맹점 인증은 세 개의 헤더로 한다. X-Api-Key는 가맹점 식별, X-Timestamp는 요청 시각(허용 오차 5분), X-Signature는 서명 비밀키로 계산한 HMAC-SHA256(timestamp + method + path + body)이다.
 - 생성 요청(결제 생성, 환불 요청)은 Idempotency-Key 헤더가 필수다. 같은 키에 같은 본문이면 최초 응답을 반환하고, 본문이 다르면 409를 반환한다.
-- 백오피스 인증은 로그인으로 발급한 토큰을 Authorization 헤더로 전달한다.
+- 백오피스 인증은 로그인으로 발급한 토큰을 Authorization 헤더로 전달한다. 역할은 토큰 값이 아니라 요청마다 admin\_user에서 읽으므로, 역할을 바꾸거나 계정을 지우면 이미 발급한 토큰에도 바로 적용된다.
 - 목록 조회는 cursor와 size로 페이지를 넘긴다.
 
 오류 응답은 다음 형식을 따른다.
@@ -143,12 +143,17 @@ A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정�
 | --- | --- | --- |
 | 400 | INVALID\_REQUEST | 필수 값 누락, 형식 오류 |
 | 401 | INVALID\_SIGNATURE | API 키 또는 서명 불일치, 시각 오차 초과 |
+| 401 | UNAUTHORIZED | 백오피스 로그인 실패, 토큰 없음·위조·만료, 없어진 계정 |
+| 403 | FORBIDDEN | 백오피스 역할 부족 |
 | 404 | PAYMENT\_NOT\_FOUND, REFUND\_NOT\_FOUND | 대상 없음 |
+| 404 | RESOURCE\_NOT\_FOUND | 백오피스 대상 없음(정산, 불일치, 가맹점, 승인 요청, 배치 실행) |
 | 409 | IDEMPOTENCY\_CONFLICT | 같은 멱등키에 다른 본문 |
 | 409 | DUPLICATE\_ORDER\_NO | 같은 주문번호의 결제가 이미 있음 |
 | 409 | INVALID\_PAYMENT\_STATUS | 현재 상태에서 허용되지 않는 요청 |
 | 422 | REFUND\_AMOUNT\_EXCEEDED | 누적 환불액이 승인액 초과 |
 | 403 | APPROVAL\_SELF\_NOT\_ALLOWED | 요청자와 승인자가 같음 |
+| 409 | APPROVAL\_NOT\_PENDING | 이미 승인되거나 반려된 승인 요청 |
+| 409 | INVALID\_STATUS | 백오피스 대상의 현재 상태에서 허용되지 않는 작업, 같은 대상에 대기 중인 승인 요청이 있음 |
 
 ### 6.2 가맹점 API
 
@@ -239,6 +244,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | GET | /admin/v1/batch/executions | 배치 실행 이력 | 운영자 | ADM-07 |
 | POST | /admin/v1/batch/jobs/{jobName}/run | 기준일을 지정해 수동 실행 | 운영자 | ADM-07 |
 | POST | /admin/v1/batch/executions/{id}/restart | 실패한 실행 재시작 | 운영자 | ADM-07 |
+| POST | /admin/v1/batch/executions/{id}/abandon | 멈춘 실행을 FAILED로 정리(9.2) | 승인자 | ADM-07 |
 | GET | /admin/v1/dlq | DLQ 이벤트 목록 | 운영자 | ADM-08 |
 | POST | /admin/v1/dlq/{eventId}/reprocess | DLQ 이벤트 재처리 | 운영자 | ADM-08 |
 | GET | /admin/v1/merchants | 가맹점 목록 | 운영자 | ADM-09 |
@@ -384,7 +390,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 - 완료된 기준일을 다시 계산해야 할 때는 rerun 파라미터를 추가해 새 JobInstance로 실행한다. 이때도 결과가 같도록 모든 쓰기는 유일 제약 기반의 삽입 또는 갱신으로 한다(BAT-04).
 - 리더는 기본키 범위로 페이지를 넘긴다. OFFSET 방식은 쓰지 않는다.
 - 실패한 실행은 실패한 스텝과 파티션부터 재시작한다(BAT-03).
-- 스케줄 실행과 백오피스 수동 실행은 같은 실행 진입점을 사용한다.
+- 스케줄 실행과 백오피스 수동 실행은 같은 실행 진입점을 사용한다. 수동 실행과 재시작은 실행한 운영자를 식별하지 않는 파라미터 requestedBy(ADMIN:{id})로 남겨, 실행 도중 서버가 죽어도 실행 이력에서 실행자를 알 수 있다.
 - 실행 진입점은 Job과 기준값 단위의 MySQL 이름 잠금(GET\_LOCK)을 잡은 동안에만 Job을 실행한다. 잠금을 잡지 못하면 같은 기준값이 실행 중이므로 rerun이어도 거부한다. 서버를 여러 대 띄워도 같은 DB를 쓰는 한 하나만 실행된다. 잠금은 실행 배제만 맡고, 데이터 중복 방지는 유일 제약과 조건부 갱신이 맡는다.
 - 프로세스가 실행 중에 죽으면 연결이 끊기면서 잠금이 풀리고, 실행은 진행 중 상태로 남는다. 잠금을 잡았는데 같은 기준값의 진행 중 실행이 있으면 멈춘 실행으로 보고 새 실행을 거부한다. 운영자가 멈춘 실행 정리를 요청하면 같은 잠금을 잡은 채 그 실행과 스텝을 FAILED로 끝내고, 다음 실행은 같은 JobInstance를 실패한 스텝부터 재시작한다.
 - 기준일의 하루는 KST 00:00:00 이상, 다음 날 00:00:00 미만이다.
@@ -416,6 +422,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 - 이월액은 기준일 이전 가장 최근 정산이 음수로 이월(CARRIED\_OVER)됐을 때 그 지급액이다.
 - 정산 상태는 CALCULATED에서 CONFIRMED, CARRIED\_OVER, HELD로 간다. 지급 출금이 확정되면 PAID, 실패하면 PAYOUT\_FAILED다. 운영자가 지급을 재시도하면 PAYOUT\_REQUESTED가 되고 다시 PAID 또는 PAYOUT\_FAILED로 간다.
 - 보류 가맹점이거나 정산 지갑으로 출금할 수 없는 주소면 HELD로 둔다.
+- 보류는 가맹점 단위(merchant.settlement\_hold)다. 운영자가 정산을 보류하면 그 가맹점의 플래그를 켜고, 이미 확정·지급 중인 정산은 그대로 둔다. 보류 해제는 승인자의 승인을 거친다. 승인되면 플래그를 끄고 그 가맹점의 HELD 정산을 모두 CONFIRMED로 바꿔 SETTLEMENT\_CONFIRMED 분개, withdrawal 생성, Outbox 기록을 한 트랜잭션으로 처리한다(HELD → CONFIRMED). 정산 지갑으로 출금할 수 없으면 HELD로 남는다.
 - 승인이 기준일을 넘겨 늦게 확정된 결제는 다음 기준일에 포함된다. 어느 정산에도 들지 못한 건은 대사에서 정산 누락으로 잡는다.
 
 ### 9.5 reconciliationJob
@@ -489,6 +496,8 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | 정산 중복 생성 | settlement (merchant\_id, settle\_date), settlement\_item (item\_type, item\_id) 유일 제약 | NFR-12 |
 | 배치 동시 실행 | 기준일 파라미터로 JobInstance를 식별 | BAT-05 |
 | 승인 요청의 동시 승인 | 대기 상태인 행만 조건부 갱신 | ADM-04 |
+| 같은 대상의 승인 요청 중복 | approval\_request (pending\_key) 유일 제약. 위반 시 409 | ADM-04 |
+| 같은 가맹점의 동시 환불 접수와 반복 건수 통제 | 접수 트랜잭션의 첫 문장으로 가맹점 행을 잠가 한 건씩 세고 접수한다 | PAY-10 |
 
 환불 한도 예약은 다음 한 문장으로 처리한다.
 

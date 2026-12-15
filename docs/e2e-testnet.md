@@ -10,7 +10,7 @@
 
 | QA 7.2 | 현재 구현 | 이 절차의 방법 |
 | --- | --- | --- |
-| 6. 기준일을 오늘로 지정해 정산 Job을 수동 실행 | 기준일은 오늘(KST)보다 이전이어야 한다. 그날 거래가 다 모인 뒤 계산하기 위해서다. 기준일을 지정한 수동 실행 API(`POST /admin/v1/batch/jobs/{jobName}/run`)는 WP-16에서 만든다 | 1~5단계를 같은 날(KST) 안에 끝내고, 다음 날 01:00 정산 Job과 02:00 대사 Job이 전날을 기준일로 자동 실행된 뒤 결과를 확인한다 |
+| 6. 다음 날(KST) 기준일을 전날로 지정해 정산 Job을 수동 실행 | 매일 01:00 정산 Job과 02:00 대사 Job이 전날을 기준일로 자동 실행된다. 이미 완료된 기준일은 수동 실행이 409로 거부된다 | 1~5단계를 같은 날(KST) 안에 끝내고, 다음 날 자동 실행된 결과를 확인한다. 자동 실행 시각에 애플리케이션이 꺼져 있었으면 4장의 방법으로 수동 실행한다 |
 | 8. 원장 합계 검증을 실행 | 합계 검증을 부르는 API가 아직 없다 | 5장의 SQL로 차대 합계와 계정 잔액을 조회한다 |
 
 ## 2. 준비
@@ -211,6 +211,12 @@ sql "SELECT type, status, diff_amount, payment_id, recon_run_id FROM recon_misma
 ## 4. 2일차 확인 (02:00 KST 이후)
 
 애플리케이션은 밤새 켜 둔다. 01:00에 정산 Job이, 02:00에 대사 Job이 전날을 기준일로 실행된다.
+
+자동 실행 시각에 꺼져 있었으면 백오피스 계정(README 실행 방법 5번)으로 로그인해 받은 토큰을 `ADMIN_TOKEN`에 넣고, 정산 Job을 먼저 실행한다. 지급이 끝난 뒤 `settlementJob`을 `reconciliationJob`으로 바꿔 대사 Job을 실행한다. `base`는 1일차 날짜(KST)다.
+
+```bash
+curl -X POST http://localhost:8080/admin/v1/batch/jobs/settlementJob/run -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"base":"<1일차 날짜 yyyy-MM-dd>"}'
+```
 
 ### 6단계. 정산과 지급
 

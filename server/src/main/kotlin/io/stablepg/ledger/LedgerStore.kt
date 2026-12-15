@@ -101,6 +101,31 @@ internal class LedgerStore(private val jdbc: JdbcTemplate) {
     }
 
     /** 전체 분개 행의 차변·대변 합계. */
+    fun journals(refType: String, refIds: Collection<Long>): List<JournalView> {
+        val txns = jdbc.query(
+            "SELECT id, txn_type, ref_type, ref_id, attempt, created_at FROM ledger_txn WHERE ref_type = ? AND ref_id IN (${refIds.joinToString(",") { "?" }}) ORDER BY id",
+            { rs, _ ->
+                JournalView(
+                    rs.getLong("id"), rs.getString("txn_type"), rs.getString("ref_type"), rs.getLong("ref_id"), rs.getInt("attempt"),
+                    rs.getObject("created_at", java.time.LocalDateTime::class.java).toInstant(java.time.ZoneOffset.UTC), emptyList(),
+                )
+            },
+            refType, *refIds.toTypedArray(),
+        )
+        if (txns.isEmpty()) return txns
+        val entries = jdbc.query(
+            "SELECT txn_id, account_code, merchant_id, side, amount FROM ledger_entry WHERE txn_id IN (${txns.joinToString(",") { "?" }}) ORDER BY id",
+            { rs, _ ->
+                rs.getLong("txn_id") to JournalEntryView(
+                    rs.getString("account_code"), rs.getLong("merchant_id").takeUnless { rs.wasNull() }, rs.getString("side"),
+                    rs.getBigDecimal("amount").toBigIntegerExact(),
+                )
+            },
+            *txns.map { it.id }.toTypedArray(),
+        ).groupBy({ it.first }, { it.second })
+        return txns.map { it.copy(entries = entries[it.id].orEmpty()) }
+    }
+
     fun sumBySide(): Map<Side, BigInteger> =
         sums("SELECT side, COALESCE(SUM(amount), 0) AS total FROM ledger_entry GROUP BY side")
 

@@ -5,6 +5,8 @@ import io.stablepg.batch.BatchRunResult
 import io.stablepg.batch.BatchTrigger
 import io.stablepg.chain.withdrawal.WithdrawalSource
 import io.stablepg.chain.withdrawal.WithdrawalStatus
+import io.stablepg.common.error.ErrorCode
+import io.stablepg.common.error.StablePgException
 import io.stablepg.ledger.LedgerAccount
 import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
@@ -85,7 +87,8 @@ class SettlementChainTest : WithdrawalChainSupport() {
         assertThat(reset.nonce).isNull()
         assertThat(reset.txHash).isNull()
         // 지급 중이 아닌 정산은 다시 보낼 수 없다.
-        assertThatThrownBy { settlements.retryPayout(s.id) }.isInstanceOf(IllegalStateException::class.java)
+        assertThatThrownBy { settlements.retryPayout(s.id) }
+            .isInstanceOfSatisfying(StablePgException::class.java) { assertThat(it.errorCode).isEqualTo(ErrorCode.INVALID_STATUS) }
 
         settleAll(newWorker())
 

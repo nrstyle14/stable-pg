@@ -109,6 +109,12 @@ interface MismatchService {
 
     fun find(id: Long): MismatchView?
 
+    /**
+     * 백오피스 불일치 목록(ADM-05). 유형·상태·가맹점으로 거르고 ID 순으로 afterId 다음부터 limit건.
+     * statuses가 비어 있으면 상태로 거르지 않는다.
+     */
+    fun search(types: Collection<MismatchType>, statuses: Collection<MismatchStatus>, merchantId: Long?, afterId: Long, limit: Int): List<MismatchView>
+
     /** 주어진 유형 중 이 dedup_key의 불일치. uk_mismatch를 유형별로 탄다. */
     fun findByKey(types: Collection<MismatchType>, dedupKey: String): MismatchView?
 
@@ -170,6 +176,16 @@ internal class JdbcMismatchService(
     }
 
     override fun find(id: Long): MismatchView? = jdbc.query("$SELECT WHERE id = ?", { rs, _ -> map(rs) }, id).firstOrNull()
+
+    @Transactional(readOnly = true)
+    override fun search(types: Collection<MismatchType>, statuses: Collection<MismatchStatus>, merchantId: Long?, afterId: Long, limit: Int): List<MismatchView> {
+        val where = mutableListOf("id > :afterId")
+        val params = mutableMapOf<String, Any>("afterId" to afterId, "limit" to limit)
+        if (types.isNotEmpty()) { where += "type IN (:types)"; params["types"] = types.map { it.name } }
+        if (statuses.isNotEmpty()) { where += "status IN (:statuses)"; params["statuses"] = statuses.map { it.name } }
+        merchantId?.let { where += "merchant_id = :merchantId"; params["merchantId"] = it }
+        return named.query("$SELECT WHERE ${where.joinToString(" AND ")} ORDER BY id LIMIT :limit", params) { rs, _ -> map(rs) }
+    }
 
     override fun findByKey(types: Collection<MismatchType>, dedupKey: String): MismatchView? {
         if (types.isEmpty()) return null

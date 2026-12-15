@@ -22,12 +22,12 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
     private val schema = "test"
 
     @Test
-    fun `마이그레이션 8개가 모두 성공으로 기록된다`() {
+    fun `마이그레이션 9개가 모두 성공으로 기록된다`() {
         val rows = jdbc.queryForList(
             "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
         )
 
-        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7", "8")
+        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9")
         assertThat(rows.map { it["success"] }).containsOnly(true)
     }
 
@@ -181,6 +181,7 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
             ("outbox_event" to "uk_outbox_event") to listOf("event_id"),
             ("webhook_delivery" to "uk_webhook") to listOf("merchant_id", "event_id"),
             ("admin_user" to "uk_admin_login") to listOf("login_id"),
+            ("approval_request" to "uk_approval_pending") to listOf("pending_key"),
         )
 
         val EXPECTED_INDEXES: Map<Pair<String, String>, List<String>> = mapOf(
@@ -191,6 +192,7 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
             ("refund" to "ix_refund_payment") to listOf("payment_id"),
             ("refund" to "ix_refund_settle") to listOf("merchant_id", "completed_at"),
             ("refund" to "ix_refund_status") to listOf("status", "created_at"),
+            ("refund" to "ix_refund_control") to listOf("merchant_id", "created_at"),
             ("chain_transfer" to "ix_transfer_to") to listOf("to_address"),
             ("chain_transfer" to "ix_transfer_confirm") to listOf("status", "block_number"),
             ("chain_transfer" to "ix_transfer_payment") to listOf("payment_id"),

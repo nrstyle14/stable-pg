@@ -37,6 +37,7 @@ class StablePgPropertiesIntegrationTest : IntegrationTestSupport() {
         val kek = System.getProperty("SIGNING_SECRET_KEK")
         assertThat(properties.toString()).doesNotContain("placeholder-not-a-real-value").doesNotContain(kek)
         assertThat(properties.signing.secretKek.reveal()).isEqualTo(kek)
-        assertThat(properties.admin.jwtSecret.reveal()).isEqualTo("placeholder-not-a-real-value")
+        assertThat(properties.toString()).doesNotContain(System.getProperty("ADMIN_JWT_SECRET"))
+        assertThat(properties.admin.jwtSecret.reveal()).isEqualTo(System.getProperty("ADMIN_JWT_SECRET"))
     }
 }

@@ -1,7 +1,9 @@
 package io.stablepg.merchant
 
+import org.springframework.data.domain.PageRequest
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
 import java.time.Instant
@@ -52,6 +54,50 @@ internal class DefaultMerchantService(
 
     @Transactional(readOnly = true)
     override fun findById(merchantId: Long): MerchantView? = merchants.findByIdOrNull(merchantId)?.toView()
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    override fun lock(merchantId: Long) {
+        merchants.lockById(merchantId) ?: throw IllegalArgumentException("가맹점이 없습니다: $merchantId")
+    }
+
+    @Transactional(readOnly = true)
+    override fun list(afterId: Long, limit: Int): List<MerchantView> =
+        merchants.findAllByIdGreaterThanOrderByIdAsc(afterId, PageRequest.of(0, limit)).map { it.toView() }
+
+    @Transactional
+    override fun update(merchantId: Long, feeRateBps: Int?, webhookUrl: String?): MerchantView {
+        val merchant = load(merchantId)
+        feeRateBps?.let {
+            require(it in 0..10_000) { "수수료율은 0~10000bps여야 합니다: $it" }
+            merchant.feeRateBps = it
+        }
+        webhookUrl?.let {
+            require(it.length <= 500) { "웹훅 URL은 500자 이하여야 합니다" }
+            merchant.webhookUrl = it.ifBlank { null }
+        }
+        merchant.updatedAt = now()
+        return merchant.toView()
+    }
+
+    @Transactional
+    override fun setSettlementHold(merchantId: Long, hold: Boolean): MerchantView {
+        val merchant = load(merchantId)
+        merchant.settlementHold = hold
+        merchant.updatedAt = now()
+        return merchant.toView()
+    }
+
+    @Transactional
+    override fun changeSettlementAddress(merchantId: Long, address: String): MerchantView {
+        require(ADDRESS.matches(address)) { "정산 지갑 주소 형식이 올바르지 않습니다: $address" }
+        val merchant = load(merchantId)
+        merchant.settlementAddress = address.lowercase()
+        merchant.updatedAt = now()
+        return merchant.toView()
+    }
+
+    private fun load(merchantId: Long): Merchant =
+        merchants.findByIdOrNull(merchantId) ?: throw IllegalArgumentException("가맹점이 없습니다: $merchantId")
 
     /** 요청 서명 검증에 쓴다. API 키로 가맹점을 찾고 서명 비밀키를 복호화해 돌려준다. 패키지 밖에 공개하지 않는다. */
     @Transactional(readOnly = true)

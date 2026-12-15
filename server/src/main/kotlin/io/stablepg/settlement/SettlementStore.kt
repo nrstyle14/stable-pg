@@ -144,6 +144,20 @@ internal class SettlementStore(private val jdbc: JdbcTemplate, private val clock
 
     fun find(id: Long): SettlementView? = jdbc.query("$SELECT WHERE id = ?", ::map, id).firstOrNull()
 
+    /** 백오피스 정산 목록. 기준일이 있으면 ix_settlement_date, 가맹점만 있으면 uk_settlement의 가맹점 구간을 탄다. */
+    fun search(settleDate: LocalDate?, merchantId: Long?, status: SettlementStatus?, afterId: Long, limit: Int): List<SettlementView> {
+        val where = mutableListOf("id > ?")
+        val args = mutableListOf<Any>(afterId)
+        settleDate?.let { where += "settle_date = ?"; args += it }
+        merchantId?.let { where += "merchant_id = ?"; args += it }
+        status?.let { where += "status = ?"; args += it.name }
+        return jdbc.query("$SELECT WHERE ${where.joinToString(" AND ")} ORDER BY id LIMIT ?", ::map, *(args + limit).toTypedArray())
+    }
+
+    /** 가맹점의 HELD 정산 ID. uk_settlement의 가맹점 구간을 탄다. */
+    fun heldIds(merchantId: Long): List<Long> =
+        jdbc.queryForList("SELECT id FROM settlement WHERE merchant_id = ? AND status = 'HELD' ORDER BY id", Long::class.java, merchantId)
+
     fun lock(id: Long): SettlementView? = jdbc.query("$SELECT WHERE id = ? FOR UPDATE", ::map, id).firstOrNull()
 
     /** 명세를 기본키 순서로 afterId 다음부터 limit건. ix_item_settlement를 탄다. */

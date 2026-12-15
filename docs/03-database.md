@@ -304,7 +304,7 @@ erDiagram
     outbox_event ||..o{ webhook_delivery : "event_id"
     merchant ||--o{ webhook_delivery : "merchant_id"
     merchant ||--o{ daily_merchant_stat : "merchant_id"
-    admin_user ||--o{ approval_request : "requested_by"
+    admin_user ||--o{ approval_request : "requested_by (가맹점 환불은 0)"
     admin_user |o..o{ approval_request : "decided_by (NULL 허용)"
     admin_user ||--o{ audit_log : "actor_id"
 
@@ -364,6 +364,7 @@ erDiagram
         BIGINT decided_by FK "NULL 허용"
         DATETIME(6) decided_at "NULL 허용"
         DATETIME(6) created_at
+        VARCHAR(60) pending_key UK "생성 컬럼, NULL 허용"
     }
     audit_log {
         BIGINT id PK
@@ -505,7 +506,8 @@ CREATE TABLE refund (
   UNIQUE KEY uk_refund_idem (merchant_id, idempotency_key),
   KEY ix_refund_payment (payment_id),
   KEY ix_refund_settle (merchant_id, completed_at),
-  KEY ix_refund_status (status, created_at)
+  KEY ix_refund_status (status, created_at),
+  KEY ix_refund_control (merchant_id, created_at)
 );
 ```
 
@@ -737,10 +739,12 @@ CREATE TABLE approval_request (
   target_id     BIGINT NOT NULL,
   payload       JSON NOT NULL,                   -- 승인 시 적용할 변경 내용
   status        VARCHAR(10) NOT NULL,            -- PENDING, APPROVED, REJECTED
-  requested_by  BIGINT NOT NULL,
+  requested_by  BIGINT NOT NULL,                 -- 요청한 admin_user.id. 가맹점 API로 들어온 통제 대상 환불은 0(가맹점 요청)
   decided_by    BIGINT,
   decided_at    DATETIME(6),
   created_at    DATETIME(6) NOT NULL,
+  pending_key   VARCHAR(60) GENERATED ALWAYS AS (IF(status = 'PENDING', CONCAT(action_type, ':', target_id), NULL)) STORED,  -- 대기 중일 때만 값이 있다
+  UNIQUE KEY uk_approval_pending (pending_key),
   KEY ix_approval_queue (status, created_at),
   KEY ix_approval_target (target_type, target_id)
 );
@@ -778,6 +782,7 @@ CREATE TABLE audit_log (
 | outbox\_event (event\_id) | 이벤트 식별자 충돌 | EVT-02 |
 | processed\_event (consumer\_group, event\_id) | 같은 이벤트의 중복 반영 | EVT-03 |
 | webhook\_delivery (merchant\_id, event\_id) | 같은 이벤트의 웹훅 발송 행 중복 | PAY-12 |
+| approval\_request (pending\_key) | 같은 작업·대상에 대기 중인 승인 요청이 둘 생기는 것 | ADM-04 |
 
 ### 9.2 조회 경로별 인덱스
 
@@ -790,6 +795,7 @@ CREATE TABLE audit_log (
 | refund ix\_refund\_payment (payment\_id) | 결제 상세, 환불 조회 |  |
 | refund ix\_refund\_settle (merchant\_id, completed\_at) | settlementJob의 환불 수집 | 가맹점별 기준일 범위 |
 | refund ix\_refund\_status (status, created\_at) | 승인 대기 목록, 전송 워커 |  |
+| refund ix\_refund\_control (merchant\_id, created\_at) | 환불 반복 건수 통제 | 가맹점별 최근 접수 건수 |
 | chain\_transfer ix\_transfer\_to (to\_address) | 입금 전송과 결제 매칭 |  |
 | chain\_transfer ix\_transfer\_confirm (status, block\_number) | 컨펌 확정, 리오그 무효화 | DETECTED이면서 블록 번호 범위 |
 | chain\_transfer ix\_transfer\_payment (payment\_id) | 결제 상세의 온체인 전송 |  |

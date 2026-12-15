@@ -36,7 +36,6 @@ internal class DefaultLedgerService(
         return RecordedJournal(txnId, journal.type, journal.refType, journal.refId, journal.lines, createdAt, newlyRecorded = true, attempt = journal.attempt)
     }
 
-    @Transactional
     override fun count(type: JournalType, refId: Long): Int = store.countTxnLocking(type, type.refType, refId)
 
     @Transactional(readOnly = true)
