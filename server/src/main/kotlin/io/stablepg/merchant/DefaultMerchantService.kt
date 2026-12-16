@@ -8,12 +8,15 @@ import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 @Service
 internal class DefaultMerchantService(
     private val merchants: MerchantRepository,
     private val cipher: SigningSecretCipher,
     private val clock: Clock,
+    private val webhookUrls: WebhookUrlPolicy,
 ) : MerchantService {
 
     @Transactional
@@ -21,7 +24,7 @@ internal class DefaultMerchantService(
         require(request.name.isNotBlank() && request.name.length <= 100) { "가맹점 이름은 1~100자여야 합니다" }
         require(request.feeRateBps in 0..10_000) { "수수료율은 0~10000bps여야 합니다: ${request.feeRateBps}" }
         require(ADDRESS.matches(request.settlementAddress)) { "정산 지갑 주소 형식이 올바르지 않습니다: ${request.settlementAddress}" }
-        require(request.webhookUrl == null || request.webhookUrl.length <= 500) { "웹훅 URL은 500자 이하여야 합니다" }
+        request.webhookUrl?.let(::checkWebhookUrl)
 
         val apiKey = ApiCredentials.newApiKey()
         val signingSecret = ApiCredentials.newSigningSecret()
@@ -72,8 +75,7 @@ internal class DefaultMerchantService(
             merchant.feeRateBps = it
         }
         webhookUrl?.let {
-            require(it.length <= 500) { "웹훅 URL은 500자 이하여야 합니다" }
-            merchant.webhookUrl = it.ifBlank { null }
+            merchant.webhookUrl = it.ifBlank { null }?.also(::checkWebhookUrl)
         }
         merchant.updatedAt = now()
         return merchant.toView()
@@ -96,6 +98,18 @@ internal class DefaultMerchantService(
         return merchant.toView()
     }
 
+    @Transactional(readOnly = true)
+    override fun signWebhook(merchantId: Long, timestamp: String, body: ByteArray): ByteArray =
+        Mac.getInstance(HMAC).run {
+            init(SecretKeySpec(cipher.decrypt(load(merchantId).signingSecret), HMAC))
+            update(timestamp.toByteArray(Charsets.UTF_8))
+            doFinal(body)
+        }
+
+    private fun checkWebhookUrl(url: String) {
+        webhookUrls.problem(url)?.let { throw IllegalArgumentException("웹훅 URL을 쓸 수 없습니다: $it") }
+    }
+
     private fun load(merchantId: Long): Merchant =
         merchants.findByIdOrNull(merchantId) ?: throw IllegalArgumentException("가맹점이 없습니다: $merchantId")
 
@@ -109,6 +123,7 @@ internal class DefaultMerchantService(
     private fun now(): Instant = Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
 
     private companion object {
+        const val HMAC = "HmacSHA256"
         val ADDRESS = Regex("^0x[0-9a-fA-F]{40}$")
     }
 }

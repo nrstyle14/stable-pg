@@ -118,6 +118,7 @@ WP는 다음을 모두 만족해야 완료야.
 | PAYMENT\_EXPIRE\_MINUTES | 결제 만료 시간 | 15 | 아니오 |
 | REFUND\_APPROVAL\_AMOUNT | 승인이 필요한 환불 금액 기준 | 없음 | 아니오 |
 | REFUND\_APPROVAL\_COUNT, REFUND\_APPROVAL\_WINDOW\_MINUTES | 승인이 필요한 반복 환불 건수와 시간 창 | 5, 60 | 아니오 |
+| WEBHOOK\_ALLOW\_INTERNAL\_URL | http와 내부 주소로 웹훅 발송 허용. 로컬 개발과 테스트에서만 true | false | 아니오 |
 | SIGNING\_SECRET\_KEK | 가맹점 서명 비밀키 암호화용 키 | 없음 | 예 |
 | ADMIN\_JWT\_SECRET | 백오피스 토큰 서명 키 | 없음 | 예 |
 | DB\_URL, DB\_USER, DB\_PASSWORD | MySQL 접속 정보 | compose 값 | 예 |

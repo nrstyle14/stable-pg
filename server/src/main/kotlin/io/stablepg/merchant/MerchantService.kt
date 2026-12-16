@@ -67,4 +67,7 @@ interface MerchantService {
 
     /** 정산 지갑을 바꾼다. 승인된 변경 요청만 부른다(ADM-09). 이후 확정되는 정산부터 새 주소로 지급한다. */
     fun changeSettlementAddress(merchantId: Long, address: String): MerchantView
+
+    /** 웹훅 서명(설계 6.3). 가맹점의 서명 비밀키로 HMAC-SHA256(timestamp + body)을 계산한다. 비밀키는 패키지 밖으로 내보내지 않는다. */
+    fun signWebhook(merchantId: Long, timestamp: String, body: ByteArray): ByteArray
 }

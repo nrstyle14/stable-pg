@@ -325,6 +325,11 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
         val settlementId = settlement(m)
         assertThat(api.post(operator.token, "/admin/v1/settlements/$settlementId/hold").statusCode.value()).isEqualTo(200)
 
+        // 쓸 수 없는 웹훅 주소는 거절하고 감사 로그도 남기지 않는다.
+        val badUrl = api.patch(operator.token, "/admin/v1/merchants/$m", """{"webhookUrl":"ftp://merchant.example.com/"}""")
+        assertThat(badUrl.statusCode.value()).isEqualTo(400)
+        assertThat(merchants.findById(m)!!.webhookUrl).isNull()
+
         // 수수료율 변경
         assertThat(api.patch(operator.token, "/admin/v1/merchants/$m", """{"feeRateBps":250}""").statusCode.value()).isEqualTo(200)
 

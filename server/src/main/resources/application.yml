@@ -80,6 +80,9 @@ stablepg:
     amount: ${REFUND_APPROVAL_AMOUNT}
     count: ${REFUND_APPROVAL_COUNT}
     window-minutes: ${REFUND_APPROVAL_WINDOW_MINUTES}
+  webhook:
+    # true면 http와 내부 주소로도 웹훅을 보낸다. 로컬 개발과 테스트에서만 켠다.
+    allow-internal-url: ${WEBHOOK_ALLOW_INTERNAL_URL}
   signing:
     secret-kek: ${SIGNING_SECRET_KEK}
   admin:

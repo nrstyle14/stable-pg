@@ -19,6 +19,7 @@ object Settings {
         "PAYMENT_EXPIRE_MINUTES" to "15",
         "REFUND_APPROVAL_COUNT" to "5",
         "REFUND_APPROVAL_WINDOW_MINUTES" to "60",
+        "WEBHOOK_ALLOW_INTERNAL_URL" to "false",
     )
 
     /**

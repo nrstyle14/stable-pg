@@ -218,9 +218,10 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | refund.failed | 환불 전송 실패 | refundKey, paymentKey, amount |
 | settlement.paid | 정산 지급 확정 | settlementId, settleDate, payoutAmount, txHash |
 
-- X-StablePG-Signature 헤더에 서명 비밀키로 계산한 HMAC-SHA256(timestamp + body)를 싣는다.
-- 2xx가 아니면 1분, 5분, 30분, 2시간, 6시간 간격으로 최대 5회 재시도한다.
+- X-StablePG-Timestamp 헤더에 보내는 시각(Unix 초)을, X-StablePG-Signature 헤더에 서명 비밀키로 계산한 HMAC-SHA256(timestamp + body)를 싣는다. 재시도할 때마다 새 시각으로 서명한다.
+- 2xx가 아니면 1분, 5분, 30분, 2시간, 6시간 간격으로 최대 5회 재시도한다. 첫 발송까지 여섯 번 모두 실패하면 FAILED로 끝낸다.
 - 본문의 eventId는 재시도해도 같다. 가맹점은 eventId로 중복을 걸러야 한다.
+- 웹훅 주소는 https 공인 주소만 허용한다. 등록할 때와 보내기 직전에 검사하고, 내부 주소로는 보내지 않는다. 로컬 개발과 테스트에서만 WEBHOOK\_ALLOW\_INTERNAL\_URL로 푼다.
 
 ### 6.4 백오피스 API
 

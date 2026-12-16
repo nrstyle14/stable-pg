@@ -28,10 +28,13 @@ data class EventEnvelope(
             EventEnvelope(
                 eventId = eventId,
                 type = type.wireName,
-                occurredAt = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(occurredAt.atZone(DISPLAY_ZONE).toOffsetDateTime()),
+                occurredAt = display(occurredAt),
                 aggregateKey = aggregateKey,
                 payload = payload,
             )
+
+        /** 이벤트에 넣는 시각 표기. KST 오프셋을 붙인다. */
+        fun display(instant: Instant): String = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(instant.atZone(DISPLAY_ZONE).toOffsetDateTime())
 
         fun parse(json: String, mapper: ObjectMapper): EventEnvelope = mapper.readValue(json, EventEnvelope::class.java)
     }

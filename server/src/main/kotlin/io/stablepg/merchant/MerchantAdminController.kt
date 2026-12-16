@@ -53,13 +53,14 @@ internal class MerchantAdminService(
     private val approvals: ApprovalService,
     private val withdrawals: WithdrawalService,
     private val audit: AuditLogService,
+    private val webhookUrls: WebhookUrlPolicy,
 ) {
 
     @Transactional
     fun update(merchantId: Long, request: UpdateMerchantRequest, admin: AdminPrincipal): AdminMerchant {
         if (request.feeRateBps == null && request.webhookUrl == null) throw AdminPaging.invalid("feeRateBps나 webhookUrl 중 하나는 보내야 합니다.")
         if (request.feeRateBps != null && request.feeRateBps !in 0..10_000) throw AdminPaging.invalid("feeRateBps: 0~10000이어야 합니다.")
-        if (request.webhookUrl != null && request.webhookUrl.length > 500) throw AdminPaging.invalid("webhookUrl: 500자 이하여야 합니다.")
+        request.webhookUrl?.ifBlank { null }?.let(webhookUrls::problem)?.let { throw AdminPaging.invalid("webhookUrl: $it.") }
         val before = load(merchantId)
         val after = merchants.update(merchantId, request.feeRateBps, request.webhookUrl)
         audit.record(

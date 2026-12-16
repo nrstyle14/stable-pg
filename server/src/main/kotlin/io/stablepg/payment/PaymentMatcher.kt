@@ -153,6 +153,7 @@ internal class DepositMatcher(
                 "amount" to p.amount.toString(),
                 "feeAmount" to fee.toString(),
                 "txHash" to t.txHash,
+                "approvedAt" to EventEnvelope.display(approvedAt),
             ),
         )
     }

@@ -15,7 +15,7 @@ import java.util.Base64
  * 설정 점검은 Spring 컨텍스트보다 먼저 환경 변수 이름으로 값을 확인하므로,
  * 컨테이너 접속 정보와 필수 설정을 같은 이름의 시스템 속성으로 넣는다.
  * 쓰는 곳이 없는 필수 설정은 자리 표시 값을 넣는다. 입금 시드, 릴레이어 키, 수탁 지갑 키는 실행마다 [TestKeys]가 새로 만든다. 실제 키가 아니다.
- * 수집·출금 워커 스케줄러는 끈다. 체인 테스트가 직접 불러 실행 시점을 정한다.
+ * 수집·출금·웹훅 워커 스케줄러는 끈다. 체인 테스트가 직접 불러 실행 시점을 정한다.
  * 대사 테스트의 장애 주입([ReconFaults])은 모든 테스트가 같이 가진다. 테스트 클래스마다 따로 넣으면 컨텍스트가 갈라져,
  * 체인 테스트 컨텍스트 둘의 업무 컨슈머가 같은 그룹의 파티션을 나눠 갖는다. 기본값은 모두 꺼져 있다.
  */
@@ -42,11 +42,14 @@ abstract class IntegrationTestSupport {
             System.setProperty("VAULT_ADDRESS", org.web3j.crypto.Keys.toChecksumAddress(TestKeys.vaultAddress))
             System.setProperty("VAULT_PRIVATE_KEY", TestKeys.vaultKeyHex)
             System.setProperty("SWEEP_DELEGATE_ADDRESS", "0x00000000000000000000000000000000000000BB")
+            // 웹훅 수신 서버를 로컬에 띄우므로 내부 주소를 허용한다. 차단 규칙은 WebhookUrlPolicyTest가 확인한다.
+            System.setProperty("WEBHOOK_ALLOW_INTERNAL_URL", "true")
             System.setProperty("KAFKA_BOOTSTRAP_SERVERS", kafka.bootstrapServers)
             System.setProperty("stablepg.outbox.relay-enabled", "false")
             System.setProperty("stablepg.scanner.enabled", "false")
             System.setProperty("stablepg.sweep-worker.enabled", "false")
             System.setProperty("stablepg.withdrawal-worker.enabled", "false")
+            System.setProperty("stablepg.webhook-worker.enabled", "false")
             System.setProperty("stablepg.batch.scheduler-enabled", "false")
             // 업무 컨슈머(payment-matcher 등)는 체인 테스트에서만 켠다. 여러 테스트 컨텍스트가 같은 그룹을 나눠 갖지 않게 한다.
             System.setProperty("stablepg.consumers.auto-startup", "false")

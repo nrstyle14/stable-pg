@@ -107,7 +107,7 @@ sequenceDiagram
 
 ## 실행 방법
 
-Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식), 가맹점 API 인증, 결제 생성·조회·취소 API, 입금 감지와 승인, 수집, 출금 워커, 환불 요청·조회 API, 결제 만료 배치(1분마다), 정산 배치(매일 01:00, 확정과 지급 출금), 대사 배치(매일 02:00, 불일치 등록)와 불일치 처리 서비스(담당자 지정, 가맹점 귀속, 환불 전송, 역분개), 백오피스 API(로그인과 역할 권한, 결제 검색·상세, 환불 요청, 승인 요청과 승인·반려, 본인 요청 결과 조회, 불일치 조회·조치, 정산 조회·보류·보류 해제·지급 재시도, 배치 이력·수동 실행·재시작·멈춘 실행 정리, 가맹점 관리, 감사 로그), 환불 승인 통제(금액·반복 건수 기준), 백오피스 화면(로그인, 결제, 승인 대기, 불일치, 정산, 배치, 가맹점)이 동작합니다. 백오피스 화면은 로컬 개발 서버로만 띄우며 Docker Compose에는 들어 있지 않습니다. DLQ·대시보드, 감사 로그 화면과 웹훅은 아직 없습니다.
+Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 확인, 추적 ID, 공통 오류 형식), 가맹점 API 인증, 결제 생성·조회·취소 API, 입금 감지와 승인, 수집, 출금 워커, 환불 요청·조회 API, 결제 만료 배치(1분마다), 정산 배치(매일 01:00, 확정과 지급 출금), 대사 배치(매일 02:00, 불일치 등록)와 불일치 처리 서비스(담당자 지정, 가맹점 귀속, 환불 전송, 역분개), 백오피스 API(로그인과 역할 권한, 결제 검색·상세, 환불 요청, 승인 요청과 승인·반려, 본인 요청 결과 조회, 불일치 조회·조치, 정산 조회·보류·보류 해제·지급 재시도, 배치 이력·수동 실행·재시작·멈춘 실행 정리, 가맹점 관리, 감사 로그), 환불 승인 통제(금액·반복 건수 기준), 백오피스 화면(로그인, 결제, 승인 대기, 불일치, 정산, 배치, 가맹점), 가맹점 웹훅(결제 승인·만료, 환불 완료·실패, 정산 지급 완료)이 동작합니다. 백오피스 화면은 로컬 개발 서버로만 띄우며 Docker Compose에는 들어 있지 않습니다. DLQ·대시보드, 감사 로그 화면은 아직 없습니다.
 
 1. 루트에서 `.env.example`을 `.env`로 복사하고 값을 채웁니다. 기본값이 없는 설정이 비어 있으면 애플리케이션이 빠진 이름을 알리고 기동하지 않습니다. DB와 Kafka 접속 정보는 비워 두면 compose 값을 씁니다. `SIGNING_SECRET_KEK`는 32바이트 키를 Base64로 적은 값이어야 합니다(예: `openssl rand -base64 32`). `DEPOSIT_XPUB`는 입금 주소를 파생할 확장 공개키(xpub 또는 tpub)여야 하며, 주소는 `DEPOSIT_XPUB/{파생 번호}` 경로로 계산합니다. `DEPOSIT_SEED`는 같은 지갑의 BIP-32 시드(16~64바이트)를 16진수로 적은 값이고, `DEPOSIT_XPUB`는 그 시드의 `m/44'/60'/0'/0` 확장 공개키여야 합니다. 둘이 짝이 맞지 않으면 기동하지 않습니다. 새 짝은 `deploy/generate-deposit-keys.sh`로 만들 수 있습니다(테스트넷·로컬 전용, 화면에 한 번만 출력). `RELAYER_PRIVATE_KEY`는 32바이트 개인키를 16진수로 적은 값입니다. `SWEEP_DELEGATE_ADDRESS`에는 수탁 지갑과 릴레이어 주소로 배포한 `contracts/src/SweepDelegate.sol` 주소를 적습니다. `VAULT_PRIVATE_KEY`는 수탁 지갑의 32바이트 개인키를 16진수로 적은 값이며, 그 키의 주소가 `VAULT_ADDRESS`와 다르면 기동하지 않습니다. `ADMIN_JWT_SECRET`은 백오피스 로그인 토큰의 서명키로 32바이트 이상이어야 합니다(예: `openssl rand -base64 32`).
 2. 전체 구성을 기동합니다.
@@ -129,6 +129,20 @@ Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 
    ```
 
    가맹점 API는 `X-Api-Key`, `X-Timestamp`(Unix 초), `X-Signature`(HMAC-SHA256(timestamp + method + path + body)의 소문자 16진수, path에는 쿼리 문자열 포함) 헤더로 인증합니다.
+
+   웹훅을 받으려면 네 번째 인자로 주소를 줍니다. 주소가 없는 가맹점에는 보내지 않습니다. 기본으로 `https` 공인 주소만 쓸 수 있으므로, 아래처럼 로컬 수신 서버를 쓰려면 `.env`에 `WEBHOOK_ALLOW_INTERNAL_URL=true`를 넣고 애플리케이션을 다시 기동합니다. 로컬 개발에서만 켭니다.
+
+   ```bash
+   deploy/seed-merchant.sh <정산 지갑 주소> "로컬 가맹점" 100 http://host.docker.internal:9000/webhook
+   ```
+
+   수신 서버는 `X-StablePG-Signature`가 `X-StablePG-Timestamp` 값과 요청 본문을 이어 붙인 문자열의 HMAC-SHA256(서명 비밀키, 소문자 16진수)과 같은지 확인하고 2xx로 답합니다. 다른 응답이면 1분, 5분, 30분, 2시간, 6시간 뒤에 다시 보냅니다. 같은 웹훅이 두 번 올 수 있으므로 본문의 `eventId`로 중복을 거릅니다.
+
+   웹훅이 없던 버전으로 이미 운영하던 환경이라면, 처음 올릴 때 Kafka에 남은 과거 이벤트까지 웹훅으로 나갑니다. 원하지 않으면 애플리케이션을 멈춘 상태에서 시작 위치를 끝으로 옮긴 뒤 새 버전을 기동합니다. 새로 설치하는 환경에서는 필요 없습니다.
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml --env-file .env exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --group webhook-sender --topic stablepg.payment --topic stablepg.settlement --reset-offsets --to-latest --execute
+   ```
 
 5. 백오피스 계정을 만듭니다. 비밀번호(12자 이상)는 화면에 보이지 않게 입력받고, DB에는 BCrypt 해시만 저장합니다. 역할은 운영자(`OPERATOR`)와 승인자(`APPROVER`)입니다.
 

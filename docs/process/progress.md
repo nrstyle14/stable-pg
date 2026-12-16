@@ -10,7 +10,7 @@
 | WP-03 | 원장 | 1 | 완료 | TC-LED-01\~07 |
 | WP-04 | 가맹점과 API 인증 | 1 | 완료 | TC-PAY-18, TC-NFR-10 |
 | WP-05 | 결제 생성·조회·취소 | 1 | 완료 | TC-PAY-01\~05, 12, 13, 16, TC-CHN-08, 09, TC-NFR-01. TC-PAY-06(환불 요청 부분은 WP-11), TC-PAY-17(승인·환불 전이는 상태 변경 서비스로 대신, 실제 흐름은 WP-08·11) |
-| WP-06 | Outbox 릴레이와 컨슈머 기반 | 1 | 완료 | TC-EVT-01\~05. 7일 지난 outbox 행 정리(설계 7.3의 5단계)는 미구현 |
+| WP-06 | Outbox 릴레이와 컨슈머 기반 | 1 | 완료 | TC-EVT-01\~05. 7일 지난 outbox 행 정리(설계 7.3의 5단계)는 미구현. 구현할 때 전송이 끝나지 않은(PENDING) 웹훅의 이벤트는 남겨야 함(본문을 outbox\_event에서 만듦) |
 | WP-07 | 블록 스캐너 | 1 | 완료 | TC-CHN-01\~03, 07, 16. TC-CHN-04는 스캐너 부분(ORPHANED·transfer.orphaned·커서 이동)을 여기서, 결제 REQUESTED 복구를 WP-08에서 확인 |
 | WP-08 | 입금 매칭과 승인 | 1 | 완료 | TC-PAY-07\~11, 15, TC-CHN-04(결제 복구 부분), 05, TC-EVT-03. 요구사항 3.1·설계 8.2에 APPROVED→REQUESTED 전이 추가(지시에 따름) |
 | WP-09 | 수집 컨트랙트와 EIP-7702 수집 | 1 | 완료 | TC-CHN-10\~12. TC-CHN-11은 forge 테스트와 체인 테스트 둘 다. 설계 5.2(SWEEP\_CONFIRMED 금액 S)·7.4(sweep-requester가 stablepg.recon도 구독)를 지시에 따라 수정 |
@@ -22,10 +22,10 @@
 | WP-15 | 1단계 종단 검증 | 1 | 완료 | 로컬 EVM 노드 종단 테스트(결제 생성·입금·승인·수집·부분 환불·정산·지급·대사, 원장과 온체인 잔액 대조)와 QA 7.1 인수 테스트 묶음(`./gradlew acceptanceTest`) 통과. GIWA Sepolia 수동 절차서 `docs/e2e-testnet.md` 작성, 테스트넷 실행은 하지 않음. 절차서는 기준일 제한(오늘 불가)과 수동 실행 API 부재로 다음 날 스케줄 실행 결과를 확인하는 방식. 지시에 따라 입금 주소 키 생성 스크립트(`deploy/generate-deposit-keys.sh`)와 설계 8.1의 GIWA Sepolia 스캐너 설정값(컨펌 수 10, 구간 10블록) 추가 |
 | WP-16 | 백오피스 API, 승인 요청, 감사 로그 | 2 | 완료 | TC-ADM-01\~11, TC-REF-07\~09, TC-STL-04. 설계 6.4 엔드포인트 중 DLQ·대시보드를 뺀 전부. HS256 토큰 로그인, 역할은 승인자가 운영자 기능을 포함. 승인·반려는 대기 행 조건부 갱신, 요청자=승인자 403. 환불 승인 통제(금액·60분 반복 건수), 반려 시 예약 복구. 지시에 따라 정산 보류는 가맹점 플래그, 보류 해제 승인 시 HELD → CONFIRMED(설계 9.4 수정), 가맹점 API 환불의 승인 요청자는 0(DB 설계 주석 수정), 계정은 `deploy/seed-admin.sh`로 생성. 보고 뒤 지시에 따라 오류 코드 5개를 설계 6.1에 반영, 환불 접수를 가맹점 행 잠금으로 직렬화, refund ix\_refund\_control과 approval\_request.pending\_key 유일 제약 추가(V9), 멈춘 실행 정리 API(abandon)와 배치 실행자 기록(requestedBy) 추가, 역할을 요청마다 DB에서 확인(설계 6.1·6.4·9.2·10, DB 설계 수정). 시드 스크립트는 docker compose에서 계정 생성과 로그인까지 확인. QA 7.2 6단계의 기준일을 전날로 수정하고 `docs/e2e-testnet.md`를 맞춤 |
 | WP-17 | 백오피스 화면 | 2 | 완료 | TC-ADM-02, 03, 06\~08을 Docker Compose 서버에 붙인 브라우저에서 확인(데이터는 SQL로 준비, TC-ADM-07의 지급 실패 상태도 SQL로 재현, 지급 전송은 체인 없이 요청 상태까지). Vite·React 화면 7개와 화면 테스트. 금액은 BigInt로만 변환하고 TOKEN\_DECIMALS는 루트 `.env`에서 빌드 시점에 주입. 화면 배포 구성은 없음(로컬 개발 서버, WP-24에서 정함). 보고 뒤 지시에 따라 불일치 응답과 정산 명세에 paymentKey 추가(화면에서 결제 상세로 연결), 본인 승인 요청 조회 API(`GET /admin/v1/approvals/mine`)와 화면 추가(설계 6.4 수정) |
-| WP-18 | 웹훅 | 2 | 예정 | |
+| WP-18 | 웹훅 | 2 | 완료 | TC-EVT-07, 08. webhook-sender 컨슈머가 발송 행을 만들고 워커가 1초마다 전송. 본문은 outbox\_event에서 다시 만듦. 첫 발송과 재시도 5회까지 여섯 번 실패하면 FAILED. 보고 뒤 지시에 따라 https 공인 주소만 허용(WEBHOOK\_ALLOW\_INTERNAL\_URL로 로컬 예외). 지시에 따라 설계 6.3(X-StablePG-Timestamp 헤더, FAILED 기준, 주소 제한), QA TC-EVT-08 문구, 요구사항 PAY-12와 외부 연동 표(환불 실패 추가)를 수정 |
 | WP-19 | 집계 | 2 | 예정 | |
 | WP-20 | 합성 데이터와 성능 측정 | 2 | 예정 | |
 | WP-21 | 관측성 | 2 | 예정 | |
 | WP-22 | 자동 보류, 장애 재현, 포스트모템 | 2 | 예정 | |
 | WP-23 | DLQ 화면, 대시보드, 출금 재전송 | 3 | 예정 | |
-| WP-24 | Kubernetes 배포 | 3 | 예정 | 백오피스 화면(`admin-web`)의 배포 구성을 함께 정할 것. 화면은 `/admin/v1`을 같은 출처로 부르고, TOKEN\_DECIMALS는 빌드 시점에 주입 |
+| WP-24 | Kubernetes 배포 | 3 | 예정 | 백오피스 화면(`admin-web`)의 배포 구성을 함께 정할 것. 화면은 `/admin/v1`을 같은 출처로 부르고, TOKEN\_DECIMALS는 빌드 시점에 주입. 웹훅은 이름을 조회해 내부 주소를 막지만 연결 주소를 고정하지 않으므로, 외부 전송 통제(프록시나 네트워크 정책)로 내부 대역을 막을 것 |

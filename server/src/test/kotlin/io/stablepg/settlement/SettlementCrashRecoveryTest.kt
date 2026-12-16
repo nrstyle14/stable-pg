@@ -98,6 +98,7 @@ class SettlementCrashRecoveryTest : IntegrationTestSupport() {
             "-Dstablepg.scanner.enabled=false",
             "-Dstablepg.sweep-worker.enabled=false",
             "-Dstablepg.withdrawal-worker.enabled=false",
+            "-Dstablepg.webhook-worker.enabled=false",
             "-Dstablepg.batch.scheduler-enabled=false",
             "-Dstablepg.consumers.auto-startup=false",
             "-cp", System.getProperty("java.class.path"),
