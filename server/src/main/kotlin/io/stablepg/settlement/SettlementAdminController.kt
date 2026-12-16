@@ -12,6 +12,8 @@ import io.stablepg.admin.AuditTarget
 import io.stablepg.common.error.ErrorCode
 import io.stablepg.common.error.StablePgException
 import io.stablepg.merchant.MerchantService
+import io.stablepg.payment.PaymentKeyDirectory
+import io.stablepg.refund.RefundSettlementService
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
@@ -41,7 +43,10 @@ data class AdminSettlement(
     }
 }
 
-data class AdminSettlementItem(val id: Long, val itemType: String, val itemId: Long, val amount: String, val feeAmount: String)
+/** 정산 명세 한 건. paymentKey는 결제 명세면 그 결제, 환불 명세면 원 결제다. */
+data class AdminSettlementItem(
+    val id: Long, val itemType: String, val itemId: Long, val paymentKey: String?, val amount: String, val feeAmount: String,
+)
 
 data class AdminSettlementDetail(val settlement: AdminSettlement, val items: AdminPage<AdminSettlementItem>)
 
@@ -107,6 +112,8 @@ internal class SettlementAdminService(
 internal class SettlementAdminController(
     private val settlements: SettlementService,
     private val admin: SettlementAdminService,
+    private val refunds: RefundSettlementService,
+    private val paymentKeys: PaymentKeyDirectory,
 ) {
 
     @GetMapping("/admin/v1/settlements")
@@ -137,10 +144,16 @@ internal class SettlementAdminController(
         val s = settlements.find(id) ?: throw AdminPaging.notFound("정산을 찾을 수 없습니다.")
         val size = AdminPaging.limit(limit)
         val items = AdminPaging.page(settlements.items(id, AdminPaging.idCursor(itemCursor) ?: 0, size + 1), size) { it.id.toString() }
-        return AdminSettlementDetail(
-            AdminSettlement.of(s),
-            AdminPage(items.items.map { AdminSettlementItem(it.id, it.itemType.name, it.itemId, it.amount.toString(), it.feeAmount.toString()) }, items.nextCursor),
-        )
+        return AdminSettlementDetail(AdminSettlement.of(s), AdminPage(withPaymentKeys(items.items), items.nextCursor))
+    }
+
+    private fun withPaymentKeys(items: List<SettlementItemView>): List<AdminSettlementItem> {
+        val paymentOfRefund = refunds.findPaymentIds(items.filter { it.itemType == SettlementItemType.REFUND }.map { it.itemId })
+        val paymentIds = items.associate { it.id to if (it.itemType == SettlementItemType.REFUND) paymentOfRefund[it.itemId] else it.itemId }
+        val keys = paymentKeys.findKeys(paymentIds.values.filterNotNull())
+        return items.map {
+            AdminSettlementItem(it.id, it.itemType.name, it.itemId, paymentIds[it.id]?.let(keys::get), it.amount.toString(), it.feeAmount.toString())
+        }
     }
 
     @PostMapping("/admin/v1/settlements/{id}/hold")

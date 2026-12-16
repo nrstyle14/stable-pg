@@ -45,7 +45,7 @@ internal class AdminAuthController(private val accounts: AdminAccountService) {
     }
 }
 
-/** 승인 대기 목록, 승인, 반려(ADM-04). 승인자만 부른다. 승인·반려의 감사 로그는 [ApprovalService]가 같은 트랜잭션에 남긴다. */
+/** 승인 대기 목록, 승인, 반려(ADM-04). 본인 요청 조회만 운영자도 부르고 나머지는 승인자만 부른다. 승인·반려의 감사 로그는 [ApprovalService]가 같은 트랜잭션에 남긴다. */
 @RestController
 @AdminAccess(AdminRole.APPROVER)
 internal class ApprovalController(private val approvals: ApprovalService) {
@@ -54,6 +54,19 @@ internal class ApprovalController(private val approvals: ApprovalService) {
     fun pending(@RequestParam(required = false) cursor: String?, @RequestParam(required = false) limit: Int?): AdminPage<AdminApproval> {
         val size = AdminPaging.limit(limit)
         val page = AdminPaging.page(approvals.pending(AdminPaging.idCursor(cursor) ?: 0, size + 1), size) { it.id.toString() }
+        return AdminPage(page.items.map(AdminApproval::of), page.nextCursor)
+    }
+
+    /** 로그인한 본인이 올린 승인 요청과 결과. 최신순이고 커서는 마지막 항목의 ID다. */
+    @AdminAccess(AdminRole.OPERATOR)
+    @GetMapping("/admin/v1/approvals/mine")
+    fun mine(
+        principal: AdminPrincipal,
+        @RequestParam(required = false) cursor: String?,
+        @RequestParam(required = false) limit: Int?,
+    ): AdminPage<AdminApproval> {
+        val size = AdminPaging.limit(limit)
+        val page = AdminPaging.page(approvals.requestedBy(principal.id, AdminPaging.idCursor(cursor), size + 1), size) { it.id.toString() }
         return AdminPage(page.items.map(AdminApproval::of), page.nextCursor)
     }
 

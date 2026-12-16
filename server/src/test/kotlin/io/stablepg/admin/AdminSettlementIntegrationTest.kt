@@ -149,6 +149,23 @@ class AdminSettlementIntegrationTest : IntegrationTestSupport() {
     }
 
     @Test
+    fun `TC-ADM-07 정산 명세의 결제와 환불에 원 결제의 paymentKey가 있다`() {
+        val (date) = freshDates()
+        val m = merchant()
+        val a = fx.approved(m, 30 * T, kst(date))
+        val b = fx.approved(m, 40 * T, kst(date))
+        val refundId = fx.refunded(b, 10 * T, kst(date))
+        runSettlement(date)
+
+        val items = api.read(api.get(operator.token, "/admin/v1/settlements/${settlementOf(m, date).id()}"))["items"]["items"]
+
+        fun key(id: Long) = jdbc.queryForObject("SELECT payment_key FROM payment WHERE id = ?", String::class.java, id)!!
+        assertThat(items.map { Triple(it["itemType"].asText(), it["itemId"].asLong(), it["paymentKey"].asText()) }).containsExactlyInAnyOrder(
+            Triple("PAYMENT", a.id, key(a.id)), Triple("PAYMENT", b.id, key(b.id)), Triple("REFUND", refundId, key(b.id)),
+        )
+    }
+
+    @Test
     fun `앞선 해제 승인으로 지급된 정산의 남은 해제 요청을 승인하면 409이고 다시 건 보류는 유지된다`() {
         val (d1, d2) = freshDates(2)
         val m = merchant(hold = true)

@@ -20,6 +20,9 @@ interface RefundSettlementService {
 
     /** 가맹점 ID [merchantFrom, merchantTo] 범위에서 구간 안에 완료된 환불을 기본키 순서로 afterId 다음부터 limit건. */
     fun findCompleted(merchantFrom: Long, merchantTo: Long, from: Instant, to: Instant, afterId: Long, limit: Int): List<SettlementRefund>
+
+    /** 환불 ID별 원 결제의 ID. 없는 환불은 빠진다. */
+    fun findPaymentIds(refundIds: Collection<Long>): Map<Long, Long>
 }
 
 @Service
@@ -51,6 +54,16 @@ internal class DefaultRefundSettlementService(private val jdbc: JdbcTemplate) : 
             },
             merchantFrom, merchantTo, utc(from), utc(to), afterId, limit,
         )
+
+    override fun findPaymentIds(refundIds: Collection<Long>): Map<Long, Long> {
+        if (refundIds.isEmpty()) return emptyMap()
+        val ids = refundIds.distinct()
+        return jdbc.query(
+            "SELECT id, payment_id FROM refund WHERE id IN (${ids.joinToString(",") { "?" }})",
+            { rs, _ -> rs.getLong("id") to rs.getLong("payment_id") },
+            *ids.toTypedArray(),
+        ).toMap()
+    }
 
     private fun utc(instant: Instant) = LocalDateTime.ofInstant(instant, ZoneOffset.UTC)
 }

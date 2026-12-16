@@ -9,6 +9,7 @@ import io.stablepg.admin.AuditLogService
 import io.stablepg.admin.AuditTarget
 import io.stablepg.common.error.ErrorCode
 import io.stablepg.common.error.StablePgException
+import io.stablepg.payment.PaymentKeyDirectory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
@@ -24,6 +25,7 @@ data class AdminMismatch(
     val type: String,
     val merchantId: Long?,
     val paymentId: Long?,
+    val paymentKey: String?,
     val chainTransferId: Long?,
     val diffAmount: String,
     val status: String,
@@ -34,8 +36,8 @@ data class AdminMismatch(
     val createdAt: Instant,
 ) {
     companion object {
-        fun of(m: MismatchView) = AdminMismatch(
-            m.id, m.type.name, m.merchantId, m.paymentId, m.chainTransferId, m.diffAmount.toString(), m.status.name,
+        fun of(m: MismatchView, paymentKeys: Map<Long, String>) = AdminMismatch(
+            m.id, m.type.name, m.merchantId, m.paymentId, m.paymentId?.let(paymentKeys::get), m.chainTransferId, m.diffAmount.toString(), m.status.name,
             m.assignee, m.resolutionType?.name, m.resolutionNote, m.resolvedAt, m.createdAt,
         )
     }
@@ -52,7 +54,13 @@ internal class MismatchAdminService(
     private val mismatches: MismatchService,
     private val resolution: MismatchResolutionService,
     private val audit: AuditLogService,
+    private val paymentKeys: PaymentKeyDirectory,
 ) {
+
+    fun views(rows: List<MismatchView>): List<AdminMismatch> {
+        val keys = paymentKeys.findKeys(rows.mapNotNull { it.paymentId })
+        return rows.map { AdminMismatch.of(it, keys) }
+    }
 
     @Transactional
     fun assign(id: Long, request: AssignMismatchRequest, admin: AdminPrincipal): AdminMismatch {
@@ -65,7 +73,7 @@ internal class MismatchAdminService(
             mapOf("status" to before.status.name, "assignee" to before.assignee),
             mapOf("status" to after.status.name, "assignee" to after.assignee),
         )
-        return AdminMismatch.of(after)
+        return views(listOf(after)).single()
     }
 
     @Transactional
@@ -89,7 +97,7 @@ internal class MismatchAdminService(
                 "refundAddress" to request.refundAddress?.lowercase(),
             ),
         )
-        return AdminMismatch.of(after)
+        return views(listOf(after)).single()
     }
 
     private fun load(id: Long) = mismatches.find(id) ?: throw AdminPaging.notFound("불일치를 찾을 수 없습니다.")
@@ -128,7 +136,7 @@ internal class MismatchAdminController(
             ?: listOf(MismatchStatus.OPEN, MismatchStatus.INVESTIGATING)
         val rows = mismatches.search(types, statuses, merchantId, AdminPaging.idCursor(cursor) ?: 0, size + 1)
         val page = AdminPaging.page(rows, size) { it.id.toString() }
-        return AdminPage(page.items.map(AdminMismatch::of), page.nextCursor)
+        return AdminPage(admin.views(page.items), page.nextCursor)
     }
 
     @PostMapping("/admin/v1/mismatches/{id}/assign")

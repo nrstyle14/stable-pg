@@ -77,6 +77,7 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
             HttpMethod.GET to "/admin/v1/settlements",
             HttpMethod.GET to "/admin/v1/batch/executions",
             HttpMethod.GET to "/admin/v1/merchants",
+            HttpMethod.GET to "/admin/v1/approvals/mine",
         )
         val approverEndpoints = listOf(
             HttpMethod.GET to "/admin/v1/approvals",
@@ -261,6 +262,23 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
     }
 
     @Test
+    fun `TC-ADM-06 불일치 응답에 결제의 paymentKey가 있고, 결제와 이어지지 않은 건은 비어 있다`() {
+        val (m, client) = merchant()
+        val key = create(client, "ORD-K-${Ulid.next()}")
+        val paymentId = jdbc.queryForObject("SELECT id FROM payment WHERE payment_key = ?", Long::class.java, key)!!
+        val linked = openMismatch(MismatchType.UNDERPAYMENT, m, paymentId)
+        val unlinked = openMismatch(MismatchType.UNDERPAYMENT, m)
+
+        val rows = mismatchList("merchantId=$m").associateBy { it["id"].asLong() }
+        assertThat(rows[linked]!!["paymentKey"].asText()).isEqualTo(key)
+        assertThat(rows[unlinked]!!["paymentKey"].isNull).isTrue()
+
+        assertThat(api.read(api.post(operator.token, "/admin/v1/mismatches/$linked/assign"))["paymentKey"].asText()).isEqualTo(key)
+        val resolved = api.post(operator.token, "/admin/v1/mismatches/$linked/resolve", """{"resolutionType":"NO_ACTION","note":"확인"}""")
+        assertThat(api.read(resolved)["paymentKey"].asText()).isEqualTo(key)
+    }
+
+    @Test
     fun `TC-ADM-10 API 키를 재발급하면 이전 키는 401, 새 키는 발급 응답에서만 평문으로 보인다`() {
         val issued = merchants.register(NewMerchant("키 가맹점", 100, SettlementFixtures.randomAddress()))
         merchantIds += issued.merchant.id
@@ -377,8 +395,8 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
 
     private fun items(path: String): List<String> = api.read(api.get(operator.token, path))["items"].map { it["paymentKey"].asText() }
 
-    private fun openMismatch(type: MismatchType, merchantId: Long): Long = TransactionTemplate(transactionManager).execute {
-        mismatches.open(NewMismatch(type, "admin-test:${Ulid.next()}", merchantId, null, null, BigInteger.TEN)).id
+    private fun openMismatch(type: MismatchType, merchantId: Long, paymentId: Long? = null): Long = TransactionTemplate(transactionManager).execute {
+        mismatches.open(NewMismatch(type, "admin-test:${Ulid.next()}", merchantId, paymentId, null, BigInteger.TEN)).id
     }!!
 
     private fun mismatchList(query: String): List<JsonNode> = api.read(api.get(operator.token, "/admin/v1/mismatches?$query"))["items"].toList()

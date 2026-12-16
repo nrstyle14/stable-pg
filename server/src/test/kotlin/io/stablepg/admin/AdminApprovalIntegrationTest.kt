@@ -187,6 +187,31 @@ class AdminApprovalIntegrationTest : IntegrationTestSupport() {
             .isEqualTo(1)
     }
 
+    @Test
+    fun `TC-ADM-04 본인이 올린 승인 요청만 결과와 함께 최신순으로 조회한다`() {
+        val p = approved(LIMIT * 5)
+        val approvalIds = (1..3).map {
+            val r = api.post(
+                operator.token, "/admin/v1/payments/${p.key}/refunds",
+                """{"amount":"$LIMIT","toAddress":"$BUYER"}""", mapOf("Idempotency-Key" to Ulid.next()),
+            )
+            approvalsOf(refundId(api.read(r)["refundKey"].asText())).single()["id"] as Long
+        }
+        merchantRefund(p, LIMIT) // 가맹점 요청은 누구의 목록에도 없다.
+        assertThat(api.post(approver.token, "/admin/v1/approvals/${approvalIds[0]}/approve").statusCode.value()).isEqualTo(200)
+        assertThat(api.post(approver.token, "/admin/v1/approvals/${approvalIds[1]}/reject").statusCode.value()).isEqualTo(200)
+
+        val first = api.read(api.get(operator.token, "/admin/v1/approvals/mine?limit=2"))
+        assertThat(first["items"].map { it["id"].asLong() to it["status"].asText() })
+            .containsExactly(approvalIds[2] to "PENDING", approvalIds[1] to "REJECTED")
+        assertThat(first["items"][1]["decidedBy"].asLong()).isEqualTo(approver.id)
+        val second = api.read(api.get(operator.token, "/admin/v1/approvals/mine?limit=2&cursor=${first["nextCursor"].asText()}"))
+        assertThat(second["items"].map { it["id"].asLong() to it["status"].asText() }).containsExactly(approvalIds[0] to "APPROVED")
+        assertThat(second["nextCursor"].isNull).isTrue()
+
+        assertThat(api.read(api.get(approver.token, "/admin/v1/approvals/mine"))["items"]).isEmpty()
+    }
+
     // ---- 도우미 ----
 
     data class Approved(val id: Long, val key: String)

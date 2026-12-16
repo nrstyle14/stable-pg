@@ -231,6 +231,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | GET | /admin/v1/payments/{paymentKey} | 결제 상세(상태 이력, 분개, 환불, 온체인 전송) | 운영자 | ADM-03 |
 | POST | /admin/v1/payments/{paymentKey}/refunds | 환불 요청 | 운영자 | ADM-04 |
 | GET | /admin/v1/approvals | 승인 대기 목록 | 승인자 | ADM-04 |
+| GET | /admin/v1/approvals/mine | 본인이 올린 승인 요청과 처리 결과(최신순) | 운영자 | ADM-04 |
 | POST | /admin/v1/approvals/{id}/approve | 승인 | 승인자 | ADM-04 |
 | POST | /admin/v1/approvals/{id}/reject | 반려 | 승인자 | ADM-04 |
 | GET | /admin/v1/mismatches | 불일치 목록(유형, 상태, 가맹점) | 운영자 | ADM-05 |
@@ -255,6 +256,8 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | GET | /admin/v1/audit-logs | 감사 로그 조회 | 승인자 | ADM-11 |
 
 불일치 해결 요청의 resolutionType은 MANUAL\_MATCH, REFUND, REVERSAL, ASSIGN\_TO\_MERCHANT, NO\_ACTION 중 하나이며, 원장에 영향을 주는 유형은 5.2의 분개를 함께 기록한다. REFUND는 돌려보낼 주소(refundAddress)를 함께 받는다.
+
+불일치 응답과 정산 명세에는 결제 상세로 이어지도록 paymentKey를 함께 준다. 환불 명세의 paymentKey는 원 결제의 것이고, 결제와 이어지지 않은 불일치는 null이다.
 
 ## 7. 이벤트 설계
 

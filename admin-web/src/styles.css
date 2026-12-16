@@ -1,0 +1,29 @@
+body { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #1b1f24; background: #fff; }
+header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; padding: 8px 16px; border-bottom: 1px solid #ccc; }
+header nav { display: flex; flex-wrap: wrap; gap: 4px 12px; flex: 1; }
+header a[aria-current='page'] { font-weight: 700; color: inherit; }
+main { padding: 16px; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+h2 { font-size: 16px; margin: 20px 0 8px; }
+dialog h2 { margin-top: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #d5d9de; padding: 4px 8px; text-align: left; vertical-align: top; }
+th { background: #f3f5f7; white-space: nowrap; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+code { font-size: 12px; overflow-wrap: anywhere; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin-bottom: 12px; }
+label { display: grid; gap: 2px; }
+label.check { display: flex; align-items: center; }
+input, select, button, textarea { font: inherit; padding: 4px 8px; }
+.pager, .buttons, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.actions { align-items: start; }
+.action { display: inline-grid; gap: 2px; margin: 0 4px 4px 0; }
+.action small { color: #57606a; }
+.error { color: #a40e26; }
+dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; margin: 0; }
+dt { color: #57606a; }
+dd { margin: 0; overflow-wrap: anywhere; }
+dialog { width: min(560px, 90vw); border: 1px solid #888; }
+dialog form:not([hidden]), .login { display: grid; gap: 10px; }
+.login { max-width: 320px; margin: 10vh auto; }

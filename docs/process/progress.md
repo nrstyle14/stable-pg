@@ -21,11 +21,11 @@
 | WP-14 | 대사 Job | 1 | 완료 | TC-REC-01\~14, TC-CHN-06. reconciliationJob 일곱 스텝(매일 02:00, 전날 기준), 잔액 확인은 스캐너 커서 블록 고정·주소별 미감지 입금 등록, 원장 합계 차이(REC-06)는 로그만. 불일치 상태 전이·조치 서비스(가맹점 귀속, 환불 전송, 역분개). 지시에 따라 불일치 환불 출금(withdrawal.source\_type MISMATCH)과 분개 SUSPENSE\_REFUND\_COMPLETED·SUSPENSE\_REFUND\_FAILED 추가(설계 5.2·5.3·6.4·8.5·9.5, DB 설계 주석 수정). 불일치 조회·조치 API는 WP-16 이후 |
 | WP-15 | 1단계 종단 검증 | 1 | 완료 | 로컬 EVM 노드 종단 테스트(결제 생성·입금·승인·수집·부분 환불·정산·지급·대사, 원장과 온체인 잔액 대조)와 QA 7.1 인수 테스트 묶음(`./gradlew acceptanceTest`) 통과. GIWA Sepolia 수동 절차서 `docs/e2e-testnet.md` 작성, 테스트넷 실행은 하지 않음. 절차서는 기준일 제한(오늘 불가)과 수동 실행 API 부재로 다음 날 스케줄 실행 결과를 확인하는 방식. 지시에 따라 입금 주소 키 생성 스크립트(`deploy/generate-deposit-keys.sh`)와 설계 8.1의 GIWA Sepolia 스캐너 설정값(컨펌 수 10, 구간 10블록) 추가 |
 | WP-16 | 백오피스 API, 승인 요청, 감사 로그 | 2 | 완료 | TC-ADM-01\~11, TC-REF-07\~09, TC-STL-04. 설계 6.4 엔드포인트 중 DLQ·대시보드를 뺀 전부. HS256 토큰 로그인, 역할은 승인자가 운영자 기능을 포함. 승인·반려는 대기 행 조건부 갱신, 요청자=승인자 403. 환불 승인 통제(금액·60분 반복 건수), 반려 시 예약 복구. 지시에 따라 정산 보류는 가맹점 플래그, 보류 해제 승인 시 HELD → CONFIRMED(설계 9.4 수정), 가맹점 API 환불의 승인 요청자는 0(DB 설계 주석 수정), 계정은 `deploy/seed-admin.sh`로 생성. 보고 뒤 지시에 따라 오류 코드 5개를 설계 6.1에 반영, 환불 접수를 가맹점 행 잠금으로 직렬화, refund ix\_refund\_control과 approval\_request.pending\_key 유일 제약 추가(V9), 멈춘 실행 정리 API(abandon)와 배치 실행자 기록(requestedBy) 추가, 역할을 요청마다 DB에서 확인(설계 6.1·6.4·9.2·10, DB 설계 수정). 시드 스크립트는 docker compose에서 계정 생성과 로그인까지 확인. QA 7.2 6단계의 기준일을 전날로 수정하고 `docs/e2e-testnet.md`를 맞춤 |
-| WP-17 | 백오피스 화면 | 2 | 예정 | |
+| WP-17 | 백오피스 화면 | 2 | 완료 | TC-ADM-02, 03, 06\~08을 Docker Compose 서버에 붙인 브라우저에서 확인(데이터는 SQL로 준비, TC-ADM-07의 지급 실패 상태도 SQL로 재현, 지급 전송은 체인 없이 요청 상태까지). Vite·React 화면 7개와 화면 테스트. 금액은 BigInt로만 변환하고 TOKEN\_DECIMALS는 루트 `.env`에서 빌드 시점에 주입. 화면 배포 구성은 없음(로컬 개발 서버, WP-24에서 정함). 보고 뒤 지시에 따라 불일치 응답과 정산 명세에 paymentKey 추가(화면에서 결제 상세로 연결), 본인 승인 요청 조회 API(`GET /admin/v1/approvals/mine`)와 화면 추가(설계 6.4 수정) |
 | WP-18 | 웹훅 | 2 | 예정 | |
 | WP-19 | 집계 | 2 | 예정 | |
 | WP-20 | 합성 데이터와 성능 측정 | 2 | 예정 | |
 | WP-21 | 관측성 | 2 | 예정 | |
 | WP-22 | 자동 보류, 장애 재현, 포스트모템 | 2 | 예정 | |
 | WP-23 | DLQ 화면, 대시보드, 출금 재전송 | 3 | 예정 | |
-| WP-24 | Kubernetes 배포 | 3 | 예정 | |
+| WP-24 | Kubernetes 배포 | 3 | 예정 | 백오피스 화면(`admin-web`)의 배포 구성을 함께 정할 것. 화면은 `/admin/v1`을 같은 출처로 부르고, TOKEN\_DECIMALS는 빌드 시점에 주입 |

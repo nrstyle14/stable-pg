@@ -95,6 +95,11 @@ class ApprovalService internal constructor(
     fun pending(afterId: Long, limit: Int): List<ApprovalView> =
         jdbc.query("$SELECT WHERE status = 'PENDING' AND id > ? ORDER BY id LIMIT ?", ::map, afterId, limit)
 
+    /** 이 운영자가 올린 요청을 결과와 함께 최신순으로. beforeId보다 작은 ID부터, null이면 처음부터. 기본키를 거꾸로 읽으며 거른다. */
+    @Transactional(readOnly = true)
+    fun requestedBy(adminId: Long, beforeId: Long?, limit: Int): List<ApprovalView> =
+        jdbc.query("$SELECT WHERE requested_by = ? AND id < ? ORDER BY id DESC LIMIT ?", ::map, adminId, beforeId ?: Long.MAX_VALUE, limit)
+
     @Transactional
     fun approve(id: Long, approver: AdminPrincipal): ApprovalView = decide(id, approver, ApprovalStatus.APPROVED)
 
