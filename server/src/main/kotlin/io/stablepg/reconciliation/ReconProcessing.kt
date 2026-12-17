@@ -11,6 +11,7 @@ import io.stablepg.chain.withdrawal.WithdrawalStatus
 import io.stablepg.ledger.JournalType
 import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerAccount
+import io.stablepg.ledger.LedgerQueryService
 import io.stablepg.ledger.LedgerService
 import io.stablepg.payment.PaymentReconService
 import io.stablepg.payment.PaymentSettlementService
@@ -115,6 +116,7 @@ internal class DefaultReconProcessing(
     private val runs: ReconRunStore,
     private val mismatches: MismatchService,
     private val ledger: LedgerService,
+    private val ledgerQuery: LedgerQueryService,
     private val chain: ChainReconService,
     private val sweeps: SweepService,
     private val withdrawals: WithdrawalService,
@@ -164,7 +166,7 @@ internal class DefaultReconProcessing(
 
     /**
      * 실시간 매칭(설계 8.2, payment-matcher)과 같은 규칙으로 판정한다. 같은 전송의 불일치가 이미 있으면 그대로 센다.
-     * - 연결된 결제: PAYMENT_APPROVED가 있으면 일치. 요청 금액보다 많이 들어왔으면 초과분이 과다 입금이다. 승인 전이면 보류.
+     * - 연결된 결제: 되돌리지 않은 PAYMENT_APPROVED가 있으면 일치. 요청 금액보다 많이 들어왔으면 초과분이 과다 입금이다. 승인 전이면 보류.
      * - 연결되지 않은 입금: 승인·감지된 결제면 중복, 만료·취소됐거나 만료 시각 뒤에 들어왔으면 지연, 요청 금액보다 적으면 과소 입금.
      *   요청 상태 결제에 요청 금액 이상이 들어왔는데 연결되지 않았으면 실시간 매칭이 아직 처리하지 않은 것으로 보고 보류한다.
      */
@@ -175,7 +177,7 @@ internal class DefaultReconProcessing(
             return Outcome.Pending
         }
         if (t.paymentId == p.id) {
-            if (ledger.count(JournalType.PAYMENT_APPROVED, p.id) == 0) return Outcome.Pending
+            if (!ledgerQuery.hasActiveApproval(p.id)) return Outcome.Pending
             return if (t.amount > p.amount) found(MismatchType.OVERPAYMENT, t, p, t.amount - p.amount, suspense = true) else Outcome.Matched
         }
         return when {
@@ -200,12 +202,12 @@ internal class DefaultReconProcessing(
     }
 
     /**
-     * 승인된 결제(PAYMENT_APPROVED가 있는 결제)에 CONFIRMED 입금 전송이 연결돼 있어야 한다.
+     * 승인된 결제(되돌리지 않은 PAYMENT_APPROVED가 있는 결제)에 CONFIRMED 입금 전송이 연결돼 있어야 한다.
      * 감지 상태 전송만 있으면 리오그 뒤 다시 포함되는 중으로 보고 보류한다. 연결된 전송이 없거나 무효화됐으면 소실 트랜잭션이다.
      * 실시간 경로가 되돌린 결제는 approved_at이 지워져 이 대상에 들어오지 않는다.
      */
     private fun checkApproval(a: SettlementPayment): Outcome {
-        if (ledger.count(JournalType.PAYMENT_APPROVED, a.id) == 0) {
+        if (!ledgerQuery.hasActiveApproval(a.id)) {
             log.error("승인 시각이 있는데 승인 분개가 없는 결제입니다: payment={}", a.id)
             return Outcome.Pending
         }

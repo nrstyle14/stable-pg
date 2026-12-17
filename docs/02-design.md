@@ -117,9 +117,10 @@ A는 승인액, F는 수수료, R은 환불액, f는 환급 수수료, P는 정�
 - 수수료 F는 A × fee\_rate\_bps ÷ 10000의 소수점 이하를 버린 값이다.
 - 부분 환불의 환급 수수료 f는 F × R ÷ A의 소수점 이하를 버린 값이다. 마지막 환불로 누적 환불액이 A에 도달하면 남은 수수료 전부를 환급한다.
 - 한 분개 묶음의 차변 합과 대변 합이 다르면 저장을 거부한다.
-- 같은 원인으로 같은 분개가 두 번 기록되지 않도록 ledger\_txn의 (txn\_type, ref\_type, ref\_id, attempt) 유일 제약을 사용한다. attempt는 정산 지급 회차와 불일치 환불 회차이며, 정산 지급 분개(SETTLEMENT\_CONFIRMED, PAYOUT\_COMPLETED, PAYOUT\_FAILED)와 불일치 환불 분개(SUSPENSE\_TO\_REFUND, SUSPENSE\_REFUND\_COMPLETED, SUSPENSE\_REFUND\_FAILED) 외에는 항상 0이다.
+- 같은 원인으로 같은 분개가 두 번 기록되지 않도록 ledger\_txn의 (txn\_type, ref\_type, ref\_id, attempt) 유일 제약을 사용한다. attempt는 정산 지급 회차, 불일치 환불 회차, 결제 승인 회차이며, 정산 지급 분개(SETTLEMENT\_CONFIRMED, PAYOUT\_COMPLETED, PAYOUT\_FAILED), 불일치 환불 분개(SUSPENSE\_TO\_REFUND, SUSPENSE\_REFUND\_COMPLETED, SUSPENSE\_REFUND\_FAILED), 결제 승인 분개(PAYMENT\_APPROVED, PAYMENT\_REVERTED) 외에는 항상 0이다.
 - 지급이 실패해 재시도하면 PAYOUT\_FAILED로 MERCHANT\_PAYABLE에 돌아간 지급액을 다음 회차의 SETTLEMENT\_CONFIRMED로 다시 묶는다. 같은 회차의 PAYOUT\_COMPLETED 또는 PAYOUT\_FAILED가 그 회차를 끝낸다.
 - 불일치 환불이 실패하면 SUSPENSE\_REFUND\_FAILED로 미확인 입금(SUSPENSE)에 되돌리고, 운영자가 다시 환불하면 다음 회차의 SUSPENSE\_TO\_REFUND로 다시 묶는다.
+- 리오그로 PAYMENT\_REVERTED를 기록한 결제가 다시 승인되면 다음 회차의 PAYMENT\_APPROVED로 기록한다. 같은 회차의 PAYMENT\_REVERTED가 그 회차의 승인을 취소한다.
 - 수탁 지갑에서 직접 환불할 잔액이 부족하면 수집이 끝날 때까지 출금을 대기시킨다.
 
 ## 6. API 명세

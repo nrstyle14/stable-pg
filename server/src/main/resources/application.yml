@@ -100,3 +100,5 @@ stablepg:
     history-retention-days: 7
     # settlementJob의 2·3·4번 스텝 파티션 수(가맹점 ID 범위로 나눈다)
     settlement-partitions: 4
+    # dailyStatJob의 rebuildStep 파티션 수(가맹점 ID 범위로 나눈다)
+    stat-partitions: 4

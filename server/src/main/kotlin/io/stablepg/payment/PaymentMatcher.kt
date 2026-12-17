@@ -9,6 +9,7 @@ import io.stablepg.event.IdempotentEventConsumer
 import io.stablepg.event.Topics
 import io.stablepg.ledger.FeeCalculator
 import io.stablepg.ledger.Journals
+import io.stablepg.ledger.LedgerQueryService
 import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
 import io.stablepg.reconciliation.MismatchService
@@ -45,6 +46,7 @@ internal class DepositMatcher(
     private val status: PaymentStatusService,
     private val transfers: ChainTransferService,
     private val ledger: LedgerService,
+    private val ledgerQuery: LedgerQueryService,
     private val mismatches: MismatchService,
     private val merchants: MerchantService,
     private val events: EventRecorder,
@@ -140,9 +142,12 @@ internal class DepositMatcher(
         val merchant = merchants.findById(p.merchantId) ?: throw IllegalStateException("결제의 가맹점이 없습니다: ${p.merchantId}")
         if (!status.changeStatus(p.id, PaymentStatus.DETECTED, PaymentStatus.APPROVED, "컨펌 수 충족 tx=${t.txHash}", Actor.System)) return
         val fee = FeeCalculator.fee(p.amount, merchant.feeRateBps)
-        val approvedAt = now()
+        // 승인 시각을 분개 시각과 같게 둔다. 따로 재면 자정 경계에서 결제와 원장의 날짜가 갈려 집계 검증(설계 9.6)이 실패한다.
+        // 리오그로 되돌려진 뒤의 재승인은 다음 회차로 기록한다(설계 5.3). 기존 분개가 돌아오면 이번 승인이 원장에서 빠지므로 되돌리고 재시도한다.
+        val journal = ledger.record(Journals.paymentApproved(p.id, p.merchantId, p.amount, fee, ledgerQuery.paymentAttempt(p.id)))
+        check(journal.newlyRecorded) { "승인 분개가 이미 있습니다: paymentId=${p.id} attempt=${journal.attempt}" }
+        val approvedAt = journal.createdAt
         jdbc.update("UPDATE payment SET fee_amount = ?, approved_at = ?, updated_at = ? WHERE id = ?", fee.toBigDecimal(), utc(approvedAt), utc(approvedAt), p.id)
-        ledger.record(Journals.paymentApproved(p.id, p.merchantId, p.amount, fee))
         events.record(
             EventType.PAYMENT_APPROVED,
             p.paymentKey,

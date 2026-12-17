@@ -60,11 +60,12 @@ internal class BatchExecutionQuery(private val jdbc: JdbcTemplate, private val l
         val args = mutableListOf<Any>()
         jobName?.let { where += "i.JOB_NAME = ?"; args += it }
         beforeId?.let { where += "e.JOB_EXECUTION_ID < ?"; args += it }
+        // 파티션 실행(이름이 '워커:partitionN')의 건수는 상위 스텝에 이미 합산돼 있어 뺀다.
         val executions = jdbc.query(
             """
             SELECT e.JOB_EXECUTION_ID, i.JOB_NAME, e.STATUS, e.EXIT_CODE, e.EXIT_MESSAGE, e.START_TIME, e.END_TIME,
-                   COALESCE((SELECT SUM(s.READ_COUNT) FROM BATCH_STEP_EXECUTION s WHERE s.JOB_EXECUTION_ID = e.JOB_EXECUTION_ID), 0) AS READ_COUNT,
-                   COALESCE((SELECT SUM(s.WRITE_COUNT) FROM BATCH_STEP_EXECUTION s WHERE s.JOB_EXECUTION_ID = e.JOB_EXECUTION_ID), 0) AS WRITE_COUNT
+                   COALESCE((SELECT SUM(s.READ_COUNT) FROM BATCH_STEP_EXECUTION s WHERE s.JOB_EXECUTION_ID = e.JOB_EXECUTION_ID AND s.STEP_NAME NOT LIKE '%:%'), 0) AS READ_COUNT,
+                   COALESCE((SELECT SUM(s.WRITE_COUNT) FROM BATCH_STEP_EXECUTION s WHERE s.JOB_EXECUTION_ID = e.JOB_EXECUTION_ID AND s.STEP_NAME NOT LIKE '%:%'), 0) AS WRITE_COUNT
               FROM BATCH_JOB_EXECUTION e JOIN BATCH_JOB_INSTANCE i ON i.JOB_INSTANCE_ID = e.JOB_INSTANCE_ID
             """.trimIndent() + (if (where.isEmpty()) "" else " WHERE " + where.joinToString(" AND ")) +
                 " ORDER BY e.JOB_EXECUTION_ID DESC LIMIT ?",

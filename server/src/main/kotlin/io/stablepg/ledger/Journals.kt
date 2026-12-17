@@ -18,10 +18,10 @@ import java.math.BigInteger
  */
 object Journals {
 
-    /** 결제 승인. 차변 CUSTODY_DEPOSIT A, 대변 MERCHANT_PAYABLE A−F, FEE_REVENUE F. */
-    fun paymentApproved(paymentId: Long, merchantId: Long, approvedAmount: BigInteger, fee: BigInteger): Journal {
+    /** 결제 승인. 차변 CUSTODY_DEPOSIT A, 대변 MERCHANT_PAYABLE A−F, FEE_REVENUE F. attempt는 승인 회차([LedgerQueryService.paymentAttempt])다. */
+    fun paymentApproved(paymentId: Long, merchantId: Long, approvedAmount: BigInteger, fee: BigInteger, attempt: Int = 0): Journal {
         requireFeeWithin(fee, approvedAmount)
-        return journal(JournalType.PAYMENT_APPROVED, paymentId) {
+        return journal(JournalType.PAYMENT_APPROVED, paymentId, attempt) {
             debit(CUSTODY_DEPOSIT, approvedAmount)
             credit(MERCHANT_PAYABLE, approvedAmount - fee, merchantId)
             credit(FEE_REVENUE, fee)
@@ -124,10 +124,10 @@ object Journals {
             credit(SUSPENSE, amount)
         }
 
-    /** 리오그로 입금 소실. 차변 MERCHANT_PAYABLE A−F, FEE_REVENUE F, 대변 CUSTODY_DEPOSIT A. */
-    fun paymentReverted(paymentId: Long, merchantId: Long, approvedAmount: BigInteger, fee: BigInteger): Journal {
+    /** 리오그로 입금 소실. 차변 MERCHANT_PAYABLE A−F, FEE_REVENUE F, 대변 CUSTODY_DEPOSIT A. attempt는 되돌리는 승인의 회차다. */
+    fun paymentReverted(paymentId: Long, merchantId: Long, approvedAmount: BigInteger, fee: BigInteger, attempt: Int = 0): Journal {
         requireFeeWithin(fee, approvedAmount)
-        return journal(JournalType.PAYMENT_REVERTED, paymentId) {
+        return journal(JournalType.PAYMENT_REVERTED, paymentId, attempt) {
             debit(MERCHANT_PAYABLE, approvedAmount - fee, merchantId)
             debit(FEE_REVENUE, fee)
             credit(CUSTODY_DEPOSIT, approvedAmount)

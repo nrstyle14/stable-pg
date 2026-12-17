@@ -1,9 +1,11 @@
 package io.stablepg.payment
 
+import io.stablepg.chain.scanner.ChainTransferService
+import io.stablepg.event.EventEnvelope
 import io.stablepg.event.EventRecorder
 import io.stablepg.event.EventType
-import io.stablepg.ledger.JournalType
 import io.stablepg.ledger.Journals
+import io.stablepg.ledger.LedgerQueryService
 import io.stablepg.ledger.LedgerService
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Component
@@ -48,7 +50,8 @@ interface PaymentReconService {
     /**
      * 승인을 되돌린다(소실 트랜잭션의 역분개 조치). 호출자의 트랜잭션 안에서 부른다.
      * APPROVED면 실시간 리오그 처리(설계 8.2의 4번)와 같이 REQUESTED 복구, PAYMENT_REVERTED 분개, 수수료·승인 시각 초기화,
-     * payment.reverted를 기록하고 true를 돌려준다. 이미 PAYMENT_REVERTED가 있으면 아무것도 하지 않고 false다.
+     * payment.reverted를 기록하고 true를 돌려준다. 이미 되돌린 결제면 아무것도 하지 않고 false다.
+     * 되돌린 뒤 다시 승인된 결제는 유효한 입금이 연결돼 있으면 false, 그 입금도 소실됐으면 다시 되돌린다.
      * 그 밖의 상태(환불이 진행된 결제 등)는 되돌릴 수 없어 예외를 던진다.
      */
     fun revertApproval(paymentId: Long, txHash: String?, reason: String): Boolean
@@ -59,7 +62,8 @@ internal class DefaultPaymentReconService(
     private val jdbc: NamedParameterJdbcTemplate,
     private val locks: PaymentLockRepository,
     private val reverter: PaymentReverter,
-    private val ledger: LedgerService,
+    private val ledgerQuery: LedgerQueryService,
+    private val transfers: ChainTransferService,
 ) : PaymentReconService {
 
     override fun findById(paymentId: Long): ReconPayment? =
@@ -79,7 +83,11 @@ internal class DefaultPaymentReconService(
     @Transactional(propagation = Propagation.MANDATORY)
     override fun revertApproval(paymentId: Long, txHash: String?, reason: String): Boolean {
         val p = locks.lockById(paymentId) ?: throw IllegalArgumentException("결제가 없습니다: $paymentId")
-        if (ledger.count(JournalType.PAYMENT_REVERTED, paymentId) > 0) return false
+        if (ledgerQuery.paymentAttempt(paymentId) > 0) {
+            // 이미 되돌렸다. 그 뒤 다른 입금으로 다시 승인됐으면 그 승인은 이 불일치와 관계없으므로 되돌리지 않는다.
+            // 다시 승인된 입금까지 소실됐을 때만(유효한 입금 전송이 하나도 없을 때) 한 번 더 되돌린다.
+            if (p.status != PaymentStatus.APPROVED || transfers.hasOtherMatchedTransfer(paymentId, NO_TRANSFER)) return false
+        }
         check(p.status == PaymentStatus.APPROVED) { "승인 상태가 아닌 결제는 되돌릴 수 없습니다: paymentId=$paymentId status=${p.status}" }
         check(reverter.revert(p.id!!, p.paymentKey, p.merchantId, p.orderNo, p.amount, p.feeAmount, txHash, reason)) {
             "결제 상태가 바뀌어 되돌리지 못했습니다: paymentId=$paymentId"
@@ -103,6 +111,9 @@ internal class DefaultPaymentReconService(
     private fun utc(instant: Instant) = LocalDateTime.ofInstant(instant, ZoneOffset.UTC)
 
     companion object {
+        /** 없는 전송 ID. 제외할 전송 없이 유효한 입금 전송이 있는지 볼 때 쓴다. */
+        private const val NO_TRANSFER = 0L
+
         private const val SELECT =
             "SELECT id, payment_key, merchant_id, order_no, amount, fee_amount, status, deposit_address, expires_at, created_at FROM payment"
     }
@@ -116,6 +127,7 @@ internal class DefaultPaymentReconService(
 internal class PaymentReverter(
     private val status: PaymentStatusService,
     private val ledger: LedgerService,
+    private val ledgerQuery: LedgerQueryService,
     private val events: EventRecorder,
     private val jdbc: NamedParameterJdbcTemplate,
     private val clock: Clock,
@@ -126,7 +138,9 @@ internal class PaymentReverter(
         amount: BigInteger, fee: BigInteger, txHash: String?, reason: String,
     ): Boolean {
         if (!status.changeStatus(paymentId, PaymentStatus.APPROVED, PaymentStatus.REQUESTED, reason, Actor.System)) return false
-        ledger.record(Journals.paymentReverted(paymentId, merchantId, amount, fee))
+        val journal = ledger.record(Journals.paymentReverted(paymentId, merchantId, amount, fee, ledgerQuery.paymentAttempt(paymentId)))
+        check(journal.newlyRecorded) { "되돌림 분개가 이미 있습니다: paymentId=$paymentId attempt=${journal.attempt}" }
+        val approvedAt = jdbc.queryForObject("SELECT approved_at FROM payment WHERE id = :id", mapOf("id" to paymentId), LocalDateTime::class.java)!!
         jdbc.update(
             "UPDATE payment SET fee_amount = 0, approved_at = NULL, updated_at = :now WHERE id = :id",
             mapOf("now" to LocalDateTime.ofInstant(Instant.now(clock).truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC), "id" to paymentId),
@@ -134,7 +148,9 @@ internal class PaymentReverter(
         events.record(
             EventType.PAYMENT_REVERTED,
             paymentKey,
-            mapOf("merchantId" to merchantId, "paymentKey" to paymentKey, "orderNo" to orderNo, "amount" to amount.toString(), "txHash" to txHash),
+            mapOf("merchantId" to merchantId, "paymentKey" to paymentKey, "orderNo" to orderNo, "amount" to amount.toString(), "txHash" to txHash,
+                // 집계가 승인일의 값에서 뺀다(stat-aggregator).
+                "feeAmount" to fee.toString(), "approvedAt" to EventEnvelope.display(approvedAt.toInstant(ZoneOffset.UTC))),
         )
         return true
     }

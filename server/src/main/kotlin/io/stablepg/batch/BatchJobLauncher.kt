@@ -173,7 +173,8 @@ class BatchJobLauncher internal constructor(
             // 같은 JobInstance를 동시에 만들 때 인스턴스 유일 키 중복이나 생성 트랜잭션 교착이 난다.
             return reject(jobName, normalized, "동시에 같은 실행이 요청됐습니다: ${e.javaClass.simpleName}")
         }
-        val steps = execution.stepExecutions
+        // 파티션 실행(이름이 '워커:partitionN')의 건수는 상위 스텝에 이미 합산돼 있다. 함께 더하면 두 배가 된다.
+        val steps = execution.stepExecutions.filterNot { ':' in it.stepName }
         return BatchRunResult.Executed(
             executionId = execution.id,
             status = execution.status,

@@ -3,6 +3,7 @@ package io.stablepg.refund
 import io.stablepg.chain.withdrawal.WithdrawalSource
 import io.stablepg.chain.withdrawal.WithdrawalSourceHandler
 import io.stablepg.chain.withdrawal.WithdrawalView
+import io.stablepg.event.EventEnvelope
 import io.stablepg.event.EventRecorder
 import io.stablepg.event.EventType
 import io.stablepg.ledger.Journals
@@ -37,8 +38,9 @@ internal class RefundWithdrawalHandler(
 
     override fun onCompleted(withdrawal: WithdrawalView) {
         val refund = sending(withdrawal)
-        check(store.changeStatus(refund.id, RefundStatus.SENDING, RefundStatus.COMPLETED, now()))
-        ledger.record(Journals.refundCompleted(refund.id, refund.amount))
+        // 완료 시각을 분개 시각과 같게 둔다. 자정 경계에서 환불과 원장의 날짜가 갈리지 않게 한다(설계 9.6의 집계 검증).
+        val completedAt = ledger.record(Journals.refundCompleted(refund.id, refund.amount)).createdAt
+        check(store.changeStatus(refund.id, RefundStatus.SENDING, RefundStatus.COMPLETED, completedAt))
 
         val payment = checkNotNull(payments.findById(refund.paymentId)) { "환불의 결제가 없습니다: ${refund.paymentId}" }
         val fully = store.completedAmount(payment.id) == payment.amount
@@ -54,7 +56,9 @@ internal class RefundWithdrawalHandler(
                 "refundKey" to refund.refundKey,
                 "paymentKey" to payment.paymentKey,
                 "amount" to refund.amount.toString(),
+                "feeRefund" to refund.feeRefund.toString(),
                 "txHash" to withdrawal.txHash,
+                "completedAt" to EventEnvelope.display(completedAt),
             ),
         )
     }

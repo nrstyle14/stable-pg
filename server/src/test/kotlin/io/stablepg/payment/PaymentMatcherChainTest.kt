@@ -8,6 +8,8 @@ import io.stablepg.event.EventEnvelope
 import io.stablepg.event.EventType
 import io.stablepg.event.OutboxRelay
 import io.stablepg.event.Topics
+import io.stablepg.ledger.LedgerAccount
+import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.MerchantView
 import io.stablepg.merchant.NewMerchant
@@ -15,6 +17,9 @@ import io.stablepg.support.ChainTestSupport
 import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.admin.AdminClientConfig
 import org.apache.kafka.clients.admin.OffsetSpec
+import io.stablepg.reconciliation.MismatchResolutionService
+import io.stablepg.reconciliation.ResolutionType
+import io.stablepg.reconciliation.ResolveMismatchCommand
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.TopicPartition
 import org.assertj.core.api.Assertions.assertThat
@@ -42,6 +47,8 @@ class PaymentMatcherChainTest : ChainTestSupport() {
     @Autowired lateinit var statusService: PaymentStatusService
     @Autowired lateinit var merchants: MerchantService
     @Autowired lateinit var jdbc: JdbcTemplate
+    @Autowired lateinit var ledger: LedgerService
+    @Autowired lateinit var resolution: MismatchResolutionService
     @Autowired lateinit var kafkaTemplate: KafkaTemplate<String, String>
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var transactionManager: PlatformTransactionManager
@@ -206,6 +213,43 @@ class PaymentMatcherChainTest : ChainTestSupport() {
     }
 
     @Test
+    fun `TC-CHN-05 되돌려진 결제에 다시 입금하면 다음 회차로 승인 분개를 기록하고, 다시 소실되면 그 회차를 되돌린다`() {
+        val p = newPayment(25_000_000)
+        val first = anvil.snapshot()
+        deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        reorgFrom(first)
+        process()
+        assertThat(payable()).isZero()
+
+        val second = anvil.snapshot()
+        deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(attempts("PAYMENT_APPROVED", p.id)).containsExactly(0, 1)
+        assertThat(attempts("PAYMENT_REVERTED", p.id)).containsExactly(0)
+        assertThat(payable()).describedAs("25 − 수수료 0.25").isEqualTo(BigInteger.valueOf(24_750_000))
+        assertThat(outbox("payment.approved", p.paymentKey)).isEqualTo(2)
+
+        // 첫 소실의 불일치를 뒤늦게 역분개로 처리해도 다시 승인된 결제는 그대로다.
+        val lost = mismatches(p.id).first { it["type"] == "LOST_TRANSACTION" }["id"] as Long
+        resolution.assign(lost, "operator-1")
+        resolution.resolve(lost, ResolveMismatchCommand(ResolutionType.REVERSAL, "입금 소실 확인"))
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(payable()).isEqualTo(BigInteger.valueOf(24_750_000))
+
+        reorgFrom(second)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("REQUESTED")
+        assertThat(attempts("PAYMENT_REVERTED", p.id)).containsExactly(0, 1)
+        assertThat(payable()).isZero()
+    }
+
+    @Test
     fun `TC-EVT-03 같은 eventId의 입금 확정 이벤트를 3회 받아도 분개 1묶음, processed_event 1행`() {
         val p = newPayment(25_000_000)
         deposit(p, 25_000_000)
@@ -316,6 +360,12 @@ class PaymentMatcherChainTest : ChainTestSupport() {
             BigDecimal::class.java, type, refType, refId, account,
         ),
     )
+
+    private fun attempts(type: String, paymentId: Long): List<Int> = jdbc.queryForList(
+        "SELECT attempt FROM ledger_txn WHERE txn_type = ? AND ref_type = 'PAYMENT' AND ref_id = ? ORDER BY attempt", Int::class.java, type, paymentId,
+    )
+
+    private fun payable(): BigInteger = ledger.balance(LedgerAccount.MERCHANT_PAYABLE, merchant.id)
 
     private fun outbox(type: String, key: String): Int = jdbc.queryForObject(
         "SELECT COUNT(*) FROM outbox_event WHERE event_type = ? AND aggregate_key = ?",

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.stablepg.chain.scanner.ChainTransferService
 import io.stablepg.common.Ulid
 import io.stablepg.event.EventRecorder
+import io.stablepg.ledger.LedgerQueryService
 import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.NewMerchant
@@ -57,6 +58,7 @@ class PaymentExpireJobIntegrationTest : IntegrationTestSupport() {
     @Autowired lateinit var statusService: PaymentStatusService
     @Autowired lateinit var transfers: ChainTransferService
     @Autowired lateinit var ledger: LedgerService
+    @Autowired lateinit var ledgerQuery: LedgerQueryService
     @Autowired lateinit var mismatches: MismatchService
     @Autowired internal lateinit var reverter: io.stablepg.payment.PaymentReverter
     @Autowired lateinit var events: EventRecorder
@@ -294,7 +296,7 @@ class PaymentExpireJobIntegrationTest : IntegrationTestSupport() {
             val transfer = insertConfirmedDeposit(p)
             // 입금 쪽은 만료 직전에 입금을 본 것처럼 만료 전 시각의 시계로 판정한다. 만료 Job은 현재 시각을 기준으로 한다.
             val matcher = DepositMatcher(
-                locks, statusService, transfers, ledger, mismatches, merchants, events, reverter, jdbc,
+                locks, statusService, transfers, ledger, ledgerQuery, mismatches, merchants, events, reverter, jdbc,
                 Clock.fixed(p.expiresAt.minusSeconds(1), ZoneOffset.UTC),
             )
             val runAt = now()

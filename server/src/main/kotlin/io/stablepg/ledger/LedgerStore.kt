@@ -81,8 +81,14 @@ internal class LedgerStore(private val jdbc: JdbcTemplate) {
         Int::class.java, type.name, refType.name, refId,
     )!!
 
+    /** 같은 (분개 이름, 원인)의 묶음 수. 잠그지 않는다. */
+    fun countTxn(type: JournalType, refId: Long): Int = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM ledger_txn WHERE txn_type = ? AND ref_type = ? AND ref_id = ?",
+        Int::class.java, type.name, type.refType.name, refId,
+    )!!
+
     /**
-     * 주어진 원인들의 분개 묶음에서 MERCHANT_PAYABLE 행을 대변 − 차변으로 더한다. ix_ledger_ref로 원인을 찾는다.
+     * 주어진 원인들의 분개 묶음에서 원인마다 마지막 회차의 MERCHANT_PAYABLE 행을 대변 − 차변으로 더한다. ix_ledger_ref로 원인을 찾는다.
      * 원인 ID는 호출자가 나눠 넘긴다.
      */
     fun merchantPayableNet(type: JournalType, refIds: Collection<Long>): BigInteger {
@@ -94,11 +100,60 @@ internal class LedgerStore(private val jdbc: JdbcTemplate) {
               FROM ledger_txn t
               JOIN ledger_entry e ON e.txn_id = t.id
              WHERE t.ref_type = ? AND t.ref_id IN ($placeholders) AND t.txn_type = ? AND e.account_code = 'MERCHANT_PAYABLE'
+               AND NOT EXISTS (SELECT 1 FROM ledger_txn n
+                                WHERE n.txn_type = t.txn_type AND n.ref_type = t.ref_type AND n.ref_id = t.ref_id AND n.attempt > t.attempt)
             """.trimIndent(),
             BigDecimal::class.java,
             type.refType.name, *refIds.toTypedArray(), type.name,
         )!!.toBigIntegerExact()
     }
+
+    /**
+     * [from, to)에 기록된 PAYMENT_APPROVED 분개 중 되돌리지 않은 것의 [account] 행 수와 합계.
+     * 가맹점을 구분하지 않는 계정만 받는다. ix_entry_account(account_code, merchant_id IS NULL, created_at)로 읽는다.
+     */
+    fun sumApproved(account: LedgerAccount, side: Side, from: Instant, to: Instant): Pair<Long, BigInteger> {
+        require(!account.perMerchant)
+        return countAndSum(
+            """
+            SELECT COUNT(*) AS cnt, COALESCE(SUM(e.amount), 0) AS total
+              FROM ledger_entry e
+              JOIN ledger_txn t ON t.id = e.txn_id
+             WHERE e.account_code = ? AND e.merchant_id IS NULL AND e.side = ? AND e.created_at >= ? AND e.created_at < ?
+               AND t.txn_type = 'PAYMENT_APPROVED'
+               AND NOT EXISTS (SELECT 1 FROM ledger_txn r
+                                WHERE r.txn_type = 'PAYMENT_REVERTED' AND r.ref_type = t.ref_type AND r.ref_id = t.ref_id AND r.attempt = t.attempt)
+            """.trimIndent(),
+            account.name, side.name, toUtc(from), toUtc(to),
+        )
+    }
+
+    /** [from, to)에 기록된 REFUND_COMPLETED 분개 수와 환불액 합계. */
+    fun sumRefundCompleted(from: Instant, to: Instant): Pair<Long, BigInteger> = countAndSum(
+        """
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(e.amount), 0) AS total
+          FROM ledger_entry e
+          JOIN ledger_txn t ON t.id = e.txn_id
+         WHERE $REFUND_COMPLETED_ENTRY
+        """.trimIndent(),
+        toUtc(from), toUtc(to),
+    )
+
+    /** [from, to)에 완료된 환불의 환급 수수료 합계. 같은 환불의 REFUND_ACCEPTED 분개에서 읽는다. */
+    fun sumFeeRefund(from: Instant, to: Instant): BigInteger = countAndSum(
+        """
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(f.amount), 0) AS total
+          FROM ledger_entry e
+          JOIN ledger_txn t ON t.id = e.txn_id
+          JOIN ledger_txn a ON a.txn_type = 'REFUND_ACCEPTED' AND a.ref_type = t.ref_type AND a.ref_id = t.ref_id
+          JOIN ledger_entry f ON f.txn_id = a.id AND f.account_code = 'FEE_REVENUE' AND f.side = 'DR'
+         WHERE $REFUND_COMPLETED_ENTRY
+        """.trimIndent(),
+        toUtc(from), toUtc(to),
+    ).second
+
+    private fun countAndSum(sql: String, vararg args: Any): Pair<Long, BigInteger> =
+        jdbc.queryForObject(sql, { rs, _ -> rs.getLong("cnt") to rs.getBigDecimal("total").toBigIntegerExact() }, *args)!!
 
     /** 전체 분개 행의 차변·대변 합계. */
     fun journals(refType: String, refIds: Collection<Long>): List<JournalView> {
@@ -159,4 +214,10 @@ internal class LedgerStore(private val jdbc: JdbcTemplate) {
     }
 
     private fun toUtc(instant: Instant): LocalDateTime = LocalDateTime.ofInstant(instant, ZoneOffset.UTC)
+
+    private companion object {
+        /** 환불 완료 분개의 차변 행. 별칭은 e(ledger_entry), t(ledger_txn)이고 인자는 [from, to)다. */
+        const val REFUND_COMPLETED_ENTRY = "e.account_code = 'REFUND_PAYABLE' AND e.merchant_id IS NULL AND e.side = 'DR' " +
+            "AND e.created_at >= ? AND e.created_at < ? AND t.txn_type = 'REFUND_COMPLETED'"
+    }
 }

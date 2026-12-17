@@ -233,6 +233,19 @@ class SettlementJobIntegrationTest : IntegrationTestSupport() {
     }
 
     @Test
+    fun `리오그로 되돌렸다가 다시 승인된 결제는 마지막 승인만 세어 검증을 통과하고 한 번만 지급한다`() {
+        val (date) = freshDates()
+        val m = fx.merchant(feeBps = 100)
+        val p = fx.approved(m, 100_000_000, kst(date))
+        ledger.record(io.stablepg.ledger.Journals.paymentReverted(p.id, m, p.amount, p.fee))
+        ledger.record(io.stablepg.ledger.Journals.paymentApproved(p.id, m, p.amount, p.fee, attempt = 1))
+
+        assertThat(run(date).status).isEqualTo(BatchStatus.COMPLETED)
+
+        assertThat(settlementOf(m, date)!!.payoutAmount).isEqualTo(big(99_000_000))
+    }
+
+    @Test
     fun `기준일은 오늘(KST)보다 이전이어야 한다`() {
         val today = LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))
         assertThatThrownBy { launcher.launch(JOB, today.toString(), BatchTrigger.MANUAL) }.isInstanceOf(IllegalArgumentException::class.java)

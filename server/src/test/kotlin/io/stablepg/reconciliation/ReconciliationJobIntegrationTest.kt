@@ -220,6 +220,27 @@ class ReconciliationJobIntegrationTest : IntegrationTestSupport() {
     }
 
     @Test
+    fun `TC-REC-12 다시 승인된 결제의 입금까지 소실되면 역분개로 그 회차를 한 번 더 되돌린다`() {
+        val (date) = freshDates()
+        val m = fx.merchant(feeBps = 100)
+        val pay = reapproved(m, 4_000_000, date).also(::itemize) // 연결된 입금 전송이 없다
+        val lost = mismatchesOf(reconcile(date).id, MismatchType.LOST_TRANSACTION).single { it.paymentId == pay.id }
+        resolution.assign(lost.id, "operator-1")
+
+        resolution.resolve(lost.id, ResolveMismatchCommand(ResolutionType.REVERSAL, "입금 소실 확인"))
+
+        assertThat(jdbc.queryForObject("SELECT status FROM payment WHERE id = ?", String::class.java, pay.id)).isEqualTo("REQUESTED")
+        assertThat(journalCount("PAYMENT_REVERTED", pay.id, "PAYMENT")).isEqualTo(2)
+        assertThat(ledger.balance(io.stablepg.ledger.LedgerAccount.MERCHANT_PAYABLE, m)).isZero()
+    }
+
+    /** 승인, 되돌림, 재승인을 거친 결제. */
+    private fun reapproved(m: Long, amount: Long, date: LocalDate): SettlementFixtures.Pay = fx.approved(m, amount, kst(date)).also {
+        ledger.record(io.stablepg.ledger.Journals.paymentReverted(it.id, m, it.amount, it.fee))
+        ledger.record(io.stablepg.ledger.Journals.paymentApproved(it.id, m, it.amount, it.fee, attempt = 1))
+    }
+
+    @Test
     fun `TC-REC-13 불일치 2건이 있는 날의 대사 결과는 대상, 일치, 불일치 건수와 불일치 금액이 실제와 같다`() {
         val (date) = freshDates()
         val m = fx.merchant(feeBps = 100)
