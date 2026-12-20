@@ -1,5 +1,6 @@
 package io.stablepg.batch
 
+import io.stablepg.common.trace.LogContext
 import io.stablepg.payment.SettlementPayment
 import io.stablepg.refund.SettlementRefund
 import io.stablepg.settlement.SettlementProcessing
@@ -44,6 +45,7 @@ internal class SettlementJobConfig(@Value("\${stablepg.batch.settlement-partitio
         corePoolSize = partitions
         maxPoolSize = partitions
         setThreadNamePrefix("settlement-")
+        setTaskDecorator(LogContext::inherit)
         setWaitForTasksToCompleteOnShutdown(true)
         initialize()
     }

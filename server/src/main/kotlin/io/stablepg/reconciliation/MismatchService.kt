@@ -121,6 +121,9 @@ interface MismatchService {
     /** 결제에 걸린 이 유형의 불일치. ix_mismatch_payment를 탄다. */
     fun findByPayment(paymentId: Long, type: MismatchType): List<MismatchView>
 
+    /** 해결되지 않은(OPEN, INVESTIGATING) 불일치의 유형별 건수. 없는 유형은 빠진다. ix_mismatch_queue를 탄다. */
+    fun countUnresolved(): Map<MismatchType, Long>
+
     /** 결제별 미감지 입금 차이 금액 합계. excludeKeyOf(paymentId)와 같은 dedup_key는 빼고 더한다. */
     fun undetectedTotals(paymentIds: Collection<Long>, excludeKeyOf: (Long) -> String): Map<Long, BigInteger>
 
@@ -197,6 +200,11 @@ internal class JdbcMismatchService(
 
     override fun findByPayment(paymentId: Long, type: MismatchType): List<MismatchView> =
         jdbc.query("$SELECT WHERE payment_id = ? AND type = ? ORDER BY id", { rs, _ -> map(rs) }, paymentId, type.name)
+
+    override fun countUnresolved(): Map<MismatchType, Long> = named.query(
+        "SELECT type, COUNT(*) AS cnt FROM recon_mismatch WHERE status IN (:statuses) GROUP BY type",
+        mapOf("statuses" to listOf(MismatchStatus.OPEN.name, MismatchStatus.INVESTIGATING.name)),
+    ) { rs, _ -> MismatchType.valueOf(rs.getString("type")) to rs.getLong("cnt") }.toMap()
 
     override fun undetectedTotals(paymentIds: Collection<Long>, excludeKeyOf: (Long) -> String): Map<Long, BigInteger> {
         if (paymentIds.isEmpty()) return emptyMap()

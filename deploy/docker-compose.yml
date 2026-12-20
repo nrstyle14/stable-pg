@@ -1,4 +1,4 @@
-# 로컬 실행 환경: MySQL 8, Kafka, 애플리케이션.
+# 로컬 실행 환경: MySQL 8, Kafka, 애플리케이션, 지표 수집기(Prometheus)와 대시보드(Grafana).
 # 저장소 루트에서 실행한다. 값은 루트의 .env(저장소에 넣지 않음)에서 읽는다.
 #   cp .env.example .env   # 값을 채운다
 #   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
@@ -83,3 +83,30 @@ services:
       DB_USER: ${DB_USER:-stablepg}
       DB_PASSWORD: ${DB_PASSWORD:-stablepg-local}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+
+  # 지표 수집기와 대시보드(NFR-15). 이 컴퓨터에서만 열리도록 127.0.0.1에만 연다.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  # 로그인 없이 보기만 한다. 관리자 계정을 만들지 않으므로 비밀번호가 없다.
+  grafana:
+    image: grafana/grafana:13.4.0
+    depends_on:
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/stablepg.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"

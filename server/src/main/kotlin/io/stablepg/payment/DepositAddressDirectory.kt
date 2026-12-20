@@ -12,7 +12,10 @@ data class DepositAccount(val paymentId: Long, val depositAddress: String, val d
  */
 interface DepositAddressDirectory {
     /** 주어진 주소 중 결제에 발급된 입금 주소만 돌려준다. 주소는 소문자로 비교한다. */
-    fun filterDepositAddresses(addresses: Collection<String>): Set<String>
+    fun filterDepositAddresses(addresses: Collection<String>): Set<String> = findPaymentKeys(addresses).keys
+
+    /** 입금 주소별 paymentKey. 입금 주소가 아닌 주소는 빠진다. */
+    fun findPaymentKeys(addresses: Collection<String>): Map<String, String>
 
     fun findByPaymentId(paymentId: Long): DepositAccount?
 
@@ -22,18 +25,14 @@ interface DepositAddressDirectory {
 @Service
 internal class PaymentDepositAddressDirectory(private val jdbc: NamedParameterJdbcTemplate) : DepositAddressDirectory {
 
-    override fun filterDepositAddresses(addresses: Collection<String>): Set<String> {
-        val normalized = addresses.map { it.lowercase() }.distinct()
-        if (normalized.isEmpty()) return emptySet()
-        return normalized.chunked(CHUNK).flatMapTo(HashSet()) { chunk ->
+    override fun findPaymentKeys(addresses: Collection<String>): Map<String, String> =
+        addresses.map { it.lowercase() }.distinct().chunked(CHUNK).flatMap { chunk ->
             // uk_payment_address(deposit_address) 유일 인덱스를 탄다.
-            jdbc.queryForList(
-                "SELECT deposit_address FROM payment WHERE deposit_address IN (:addresses)",
+            jdbc.query(
+                "SELECT deposit_address, payment_key FROM payment WHERE deposit_address IN (:addresses)",
                 mapOf("addresses" to chunk),
-                String::class.java,
-            )
-        }
-    }
+            ) { rs, _ -> rs.getString("deposit_address") to rs.getString("payment_key") }
+        }.toMap()
 
     override fun findByPaymentId(paymentId: Long): DepositAccount? = find("id = :value", paymentId)
 

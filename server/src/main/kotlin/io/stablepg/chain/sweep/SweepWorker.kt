@@ -3,7 +3,9 @@ package io.stablepg.chain.sweep
 import io.stablepg.chain.scanner.ChainRpcClient
 import io.stablepg.chain.scanner.ChainRpcException
 import io.stablepg.common.config.StablePgProperties
+import io.stablepg.common.trace.LogContext
 import io.stablepg.payment.DepositAddressDirectory
+import io.stablepg.payment.PaymentKeyDirectory
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.dao.DuplicateKeyException
@@ -41,6 +43,7 @@ class SweepWorker internal constructor(
     private val relayer: RelayerWallet,
     private val rpc: ChainRpcClient,
     private val deposits: DepositAddressDirectory,
+    private val paymentKeys: PaymentKeyDirectory,
     private val properties: StablePgProperties,
     private val clock: Clock,
     transactionManager: PlatformTransactionManager,
@@ -54,8 +57,9 @@ class SweepWorker internal constructor(
         var failed = 0
         var retried = 0
         val sent = store.findByStatus(SweepStatus.SENT, BATCH)
+        val sentKeys = paymentKeys.findKeys(sent.map { it.paymentId })
         for (s in sent) {
-            when (checkSent(s)) {
+            when (LogContext.payment(sentKeys[s.paymentId]) { checkSent(s) }) {
                 Outcome.FAILED -> failed++
                 Outcome.RETRY -> retried++
                 else -> Unit
@@ -63,9 +67,11 @@ class SweepWorker internal constructor(
         }
         val busy = store.findByStatus(SweepStatus.SENT, BATCH).mapTo(HashSet()) { it.depositAddress }
         var sentCount = 0
-        for (s in store.findByStatus(SweepStatus.REQUESTED, BATCH)) {
+        val requested = store.findByStatus(SweepStatus.REQUESTED, BATCH)
+        val requestedKeys = paymentKeys.findKeys(requested.map { it.paymentId })
+        for (s in requested) {
             if (!busy.add(s.depositAddress)) continue
-            when (send(s)) {
+            when (LogContext.payment(requestedKeys[s.paymentId]) { send(s) }) {
                 Outcome.SENT -> sentCount++
                 Outcome.FAILED -> failed++
                 Outcome.RETRY -> retried++

@@ -1,5 +1,6 @@
 package io.stablepg.batch
 
+import io.stablepg.common.trace.LogContext
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.beans.factory.DisposableBean
@@ -66,6 +67,7 @@ internal class BatchScheduler(private val tasks: List<BatchTask>) : Initializing
     private val scheduler = ThreadPoolTaskScheduler().apply {
         setPoolSize(tasks.size)
         setThreadNamePrefix(THREAD_PREFIX)
+        setTaskDecorator(LogContext::newTrace)
         setWaitForTasksToCompleteOnShutdown(false)
     }
 

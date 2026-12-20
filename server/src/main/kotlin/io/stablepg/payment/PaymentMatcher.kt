@@ -1,6 +1,7 @@
 package io.stablepg.payment
 
 import io.stablepg.chain.scanner.ChainTransferService
+import io.stablepg.common.trace.LogContext
 import io.stablepg.event.EventConsumerSupport
 import io.stablepg.event.EventEnvelope
 import io.stablepg.event.EventRecorder
@@ -62,6 +63,7 @@ internal class DepositMatcher(
     )
 
     private fun lock(address: String): Target? = locks.lockByDepositAddress(address.lowercase())?.let {
+        LogContext.setPaymentKey(it.paymentKey)
         Target(it.id!!, it.paymentKey, it.merchantId, it.orderNo, it.amount, it.feeAmount, it.status, it.expiresAt)
     }
 

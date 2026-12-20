@@ -25,7 +25,7 @@ class TraceIdFilter : OncePerRequestFilter() {
         filterChain: FilterChain,
     ) {
         val traceId = Ulid.next()
-        MDC.put(MDC_KEY, traceId)
+        MDC.put(LogContext.TRACE_ID, traceId)
         response.setHeader(HEADER, traceId)
         val startedAt = System.nanoTime()
         try {
@@ -33,15 +33,14 @@ class TraceIdFilter : OncePerRequestFilter() {
         } finally {
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
             log.info("{} {} {} {}ms", request.method, request.requestURI, response.status, elapsedMs)
-            MDC.remove(MDC_KEY)
+            LogContext.clear()
         }
     }
 
     companion object {
         const val HEADER = "X-Trace-Id"
-        const val MDC_KEY = "traceId"
         private val log = LoggerFactory.getLogger(TraceIdFilter::class.java)
 
-        fun current(): String? = MDC.get(MDC_KEY)
+        fun current(): String? = MDC.get(LogContext.TRACE_ID)
     }
 }

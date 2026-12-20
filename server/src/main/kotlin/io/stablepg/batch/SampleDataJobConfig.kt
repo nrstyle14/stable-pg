@@ -1,5 +1,6 @@
 package io.stablepg.batch
 
+import io.stablepg.common.trace.LogContext
 import io.stablepg.payment.PaymentSampleWriter
 import io.stablepg.sample.SampleDataGenerator
 import io.stablepg.sample.SampleSpec
@@ -55,6 +56,7 @@ internal class SampleDataJobConfig(@Value("\${stablepg.batch.sample-partitions}"
         corePoolSize = partitions
         maxPoolSize = partitions
         setThreadNamePrefix("sample-")
+        setTaskDecorator(LogContext::inherit)
         setWaitForTasksToCompleteOnShutdown(true)
         initialize()
     }

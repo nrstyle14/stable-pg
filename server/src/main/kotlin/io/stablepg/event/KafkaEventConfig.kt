@@ -1,5 +1,7 @@
 package io.stablepg.event
 
+import io.stablepg.common.trace.LogContext
+import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.kafka.clients.admin.NewTopic
 import org.apache.kafka.common.TopicPartition
 import org.slf4j.LoggerFactory
@@ -32,14 +34,19 @@ class KafkaEventConfig {
      * 그 오프셋을 커밋한 뒤 다음 레코드로 넘어간다.
      */
     @Bean
-    fun eventErrorHandler(kafka: KafkaTemplate<String, String>): CommonErrorHandler {
+    fun eventErrorHandler(kafka: KafkaTemplate<String, String>, mapper: ObjectMapper): CommonErrorHandler {
         val recoverer = DeadLetterPublishingRecoverer(kafka) { record, _ ->
             TopicPartition(Topics.dlqOf(record.topic()), record.partition())
         }
         return DefaultErrorHandler(recoverer, IntervalsBackOff(RETRY_INTERVALS_MS)).apply {
             isAckAfterHandle = true
             setRetryListeners({ record, ex, attempt ->
-                log.warn("이벤트 처리 실패 {}회: topic={} partition={} offset={} cause={}", attempt, record.topic(), record.partition(), record.offset(), ex.toString())
+                // 처리 범위가 끝난 뒤에 불리므로 추적 ID를 다시 붙인다. 본문을 읽을 수 없는 레코드는 위치로만 찾는다.
+                val eventId = runCatching { EventEnvelope.parse(record.value() as String, mapper).eventId }.getOrNull()
+                LogContext.trace(eventId ?: "") {
+                    if (record.topic() == Topics.PAYMENT && eventId != null) LogContext.setPaymentKey(record.key().toString())
+                    log.warn("이벤트 처리 실패 {}회: topic={} partition={} offset={} cause={}", attempt, record.topic(), record.partition(), record.offset(), ex.toString())
+                }
             })
         }
     }

@@ -1,5 +1,6 @@
 package io.stablepg.batch
 
+import io.stablepg.common.trace.LogContext
 import io.stablepg.stat.DailyStatProcessing
 import org.springframework.batch.core.Job
 import org.springframework.batch.core.Step
@@ -34,6 +35,7 @@ internal class DailyStatJobConfig(@Value("\${stablepg.batch.stat-partitions}") p
         corePoolSize = partitions
         maxPoolSize = partitions
         setThreadNamePrefix("daily-stat-")
+        setTaskDecorator(LogContext::inherit)
         setWaitForTasksToCompleteOnShutdown(true)
         initialize()
     }

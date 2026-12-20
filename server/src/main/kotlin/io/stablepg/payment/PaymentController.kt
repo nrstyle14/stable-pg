@@ -3,6 +3,7 @@ package io.stablepg.payment
 import io.stablepg.common.config.StablePgProperties
 import io.stablepg.common.error.ErrorCode
 import io.stablepg.common.error.StablePgException
+import io.stablepg.common.trace.LogContext
 import io.stablepg.merchant.MerchantView
 import io.stablepg.refund.RefundSummary
 import org.springframework.http.HttpStatus
@@ -73,6 +74,7 @@ internal class PaymentController(
         val key = idempotencyKey?.takeIf { it.isNotBlank() && it.length <= 64 }
             ?: throw invalid("$IDEMPOTENCY_KEY 헤더는 1~64자로 반드시 보내야 합니다.")
         val payment = payments.create(merchant, key, validate(request))
+        LogContext.setPaymentKey(payment.paymentKey)
         return ResponseEntity.status(HttpStatus.CREATED).body(
             PaymentCreatedResponse(
                 paymentKey = payment.paymentKey,
@@ -109,6 +111,7 @@ internal class PaymentController(
 
     private fun response(detail: PaymentDetail): PaymentResponse {
         val p = detail.payment
+        LogContext.setPaymentKey(p.paymentKey) // 주문번호 조회는 경로에 결제 키가 없다.
         return PaymentResponse(
             paymentKey = p.paymentKey,
             orderNo = p.orderNo,

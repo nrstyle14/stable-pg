@@ -1,6 +1,7 @@
 package io.stablepg.event
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.stablepg.common.trace.LogContext
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DuplicateKeyException
@@ -62,6 +63,14 @@ abstract class IdempotentEventConsumer(
     /** 레코드 하나를 처리한다. 처리했으면 true, 이미 처리한 이벤트라 건너뛰었으면 false. */
     fun consume(record: ConsumerRecord<String, String>, ack: Acknowledgment): Boolean {
         val event = EventEnvelope.parse(record.value(), support.mapper)
+        return LogContext.trace(event.eventId) {
+            // 결제 토픽의 키는 paymentKey다. 전송 이벤트는 처리하면서 결제를 찾은 컨슈머가 붙인다.
+            if (record.topic() == Topics.PAYMENT) LogContext.setPaymentKey(event.aggregateKey)
+            apply(event, ack)
+        }
+    }
+
+    private fun apply(event: EventEnvelope, ack: Acknowledgment): Boolean {
         val applied = support.tx.execute {
             if (!support.markProcessed(consumerGroup, event.eventId)) {
                 false
@@ -70,7 +79,9 @@ abstract class IdempotentEventConsumer(
                 true
             }
         }!!
-        if (!applied) {
+        if (applied) {
+            log.info("이벤트 처리: group={} type={}", consumerGroup, event.type)
+        } else {
             log.info("이미 처리한 이벤트를 건너뜁니다: group={} eventId={} type={}", consumerGroup, event.eventId, event.type)
         }
         ack.acknowledge()

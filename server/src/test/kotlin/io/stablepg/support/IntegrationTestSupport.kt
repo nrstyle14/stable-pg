@@ -1,6 +1,7 @@
 package io.stablepg.support
 
 import io.stablepg.common.config.Settings
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
 import org.testcontainers.containers.MySQLContainer
@@ -21,6 +22,8 @@ import java.util.Base64
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(ReconFaults::class)
+// 테스트에서는 Boot가 지표 노출을 끄므로 켠다. 주기 갱신은 끄고 테스트가 직접 부른다.
+@AutoConfigureObservability(tracing = false)
 abstract class IntegrationTestSupport {
     companion object {
         val mysql: MySQLContainer<*> = MySQLContainer("mysql:8.4").apply { start() }
@@ -51,6 +54,7 @@ abstract class IntegrationTestSupport {
             System.setProperty("stablepg.withdrawal-worker.enabled", "false")
             System.setProperty("stablepg.webhook-worker.enabled", "false")
             System.setProperty("stablepg.batch.scheduler-enabled", "false")
+            System.setProperty("stablepg.metrics.refresh-enabled", "false")
             // 업무 컨슈머(payment-matcher 등)는 체인 테스트에서만 켠다. 여러 테스트 컨텍스트가 같은 그룹을 나눠 갖지 않게 한다.
             System.setProperty("stablepg.consumers.auto-startup", "false")
             System.setProperty("DB_URL", mysql.jdbcUrl)

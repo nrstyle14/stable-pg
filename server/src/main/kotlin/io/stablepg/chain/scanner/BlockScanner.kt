@@ -2,6 +2,7 @@ package io.stablepg.chain.scanner
 
 import io.stablepg.common.config.StablePgProperties
 import io.stablepg.chain.sweep.SweepService
+import io.stablepg.common.trace.LogContext
 import io.stablepg.event.EventRecorder
 import io.stablepg.event.EventType
 import io.stablepg.payment.DepositAddressDirectory
@@ -87,8 +88,8 @@ class BlockScanner internal constructor(
             return ScanOutcome.Retry("로그의 블록 해시가 헤더와 다릅니다: block=${it.blockNumber}")
         }
 
-        val deposits = addresses.filterDepositAddresses(logs.flatMap { listOf(it.from, it.to) })
-        val classified = logs.mapNotNull { l -> classify(l, deposits, vault)?.let { l to it } }
+        val paymentKeys = addresses.findPaymentKeys(logs.flatMap { listOf(it.from, it.to) })
+        val classified = logs.mapNotNull { l -> classify(l, paymentKeys.keys, vault)?.let { l to it } }
             .filter { (l, _) ->
                 (l.amount < MAX_AMOUNT).also { ok -> if (!ok) log.error("금액이 DECIMAL(38,0)을 넘어 저장하지 않습니다: tx={} log={}", l.txHash, l.logIndex) }
             }
@@ -96,7 +97,7 @@ class BlockScanner internal constructor(
         val stored = tx.execute {
             val now = now()
             store.moveCursor(chainId, cursor, toBlock, now)
-            val count = classified.count { (l, direction) -> storeTransfer(l, direction, now) }
+            val count = classified.count { (l, direction) -> LogContext.payment(paymentKeys[partitionKeyOf(direction, l.from, l.to)]) { storeTransfer(l, direction, now) } }
             store.saveBlocks(headers)
             store.deleteBlocksBelow(toBlock - BLOCK_RETENTION)
             count
@@ -141,9 +142,13 @@ class BlockScanner internal constructor(
             ?: throw ReorgTooDeepException("저장된 블록 범위에서 노드와 일치하는 블록을 찾지 못했습니다. 커서=$cursor. 운영자 확인이 필요합니다")
         val orphaned = tx.execute {
             store.moveCursor(chainId, cursor, common.number, now())
-            val count = store.lockLiveTransfersAbove(common.number).count { t ->
+            val live = store.lockLiveTransfersAbove(common.number)
+            val paymentKeys = addresses.findPaymentKeys(live.map { partitionKeyOf(it.direction, it.from, it.to) })
+            val count = live.count { t ->
                 store.changeStatus(t.id, t.status, TransferStatus.ORPHANED).also { changed ->
-                    if (changed) record(EventType.TRANSFER_ORPHANED, t.id, t.txHash, t.logIndex, t.blockNumber, t.blockHash, t.from, t.to, t.amount, t.direction)
+                    if (changed) LogContext.payment(paymentKeys[partitionKeyOf(t.direction, t.from, t.to)]) {
+                        record(EventType.TRANSFER_ORPHANED, t.id, t.txHash, t.logIndex, t.blockNumber, t.blockHash, t.from, t.to, t.amount, t.direction)
+                    }
                 }
             }
             store.deleteBlocksAbove(common.number)
@@ -162,12 +167,15 @@ class BlockScanner internal constructor(
         while (true) {
             val confirmed = tx.execute {
                 val cursor = store.cursor(chainId) ?: return@execute 0
-                store.lockDetectedUpTo(cursor - properties.chain.confirmations, CONFIRM_BATCH).count { t ->
+                val detected = store.lockDetectedUpTo(cursor - properties.chain.confirmations, CONFIRM_BATCH)
+                val paymentKeys = addresses.findPaymentKeys(detected.map { partitionKeyOf(it.direction, it.from, it.to) })
+                detected.count { t ->
                     store.changeStatus(t.id, TransferStatus.DETECTED, TransferStatus.CONFIRMED).also { changed ->
-                        if (!changed) return@also
-                        record(EventType.TRANSFER_CONFIRMED, t.id, t.txHash, t.logIndex, t.blockNumber, t.blockHash, t.from, t.to, t.amount, t.direction)
-                        // 설계 8.4 4단계. 수집 확정과 SWEEP_CONFIRMED 분개를 전송 확정과 같은 트랜잭션에 넣는다.
-                        if (t.direction == TransferDirection.SWEEP) sweeps.confirm(t.from, t.txHash, t.amount)
+                        if (changed) LogContext.payment(paymentKeys[partitionKeyOf(t.direction, t.from, t.to)]) {
+                            record(EventType.TRANSFER_CONFIRMED, t.id, t.txHash, t.logIndex, t.blockNumber, t.blockHash, t.from, t.to, t.amount, t.direction)
+                            // 설계 8.4 4단계. 수집 확정과 SWEEP_CONFIRMED 분개를 전송 확정과 같은 트랜잭션에 넣는다.
+                            if (t.direction == TransferDirection.SWEEP) sweeps.confirm(t.from, t.txHash, t.amount)
+                        }
                     }
                 }
             }!!
@@ -180,6 +188,7 @@ class BlockScanner internal constructor(
         type: EventType, id: Long, txHash: String, logIndex: Int, blockNumber: Long, blockHash: String,
         from: String, to: String, amount: BigInteger, direction: TransferDirection,
     ) {
+        log.info("전송 기록: type={} direction={} transferId={} txHash={} block={}", type.wireName, direction, id, txHash, blockNumber)
         events.record(
             type,
             partitionKeyOf(direction, from, to),

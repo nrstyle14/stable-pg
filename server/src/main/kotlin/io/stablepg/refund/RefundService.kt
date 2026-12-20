@@ -10,6 +10,7 @@ import io.stablepg.chain.withdrawal.WithdrawalSource
 import io.stablepg.common.Ulid
 import io.stablepg.common.error.ErrorCode
 import io.stablepg.common.error.StablePgException
+import io.stablepg.common.trace.LogContext
 import io.stablepg.event.EventRecorder
 import io.stablepg.event.EventType
 import io.stablepg.ledger.FeeCalculator
@@ -239,7 +240,8 @@ class RefundService internal constructor(
     /** 전송 개시: REFUND_ACCEPTED 분개, 출금 생성, refund.accepted Outbox. */
     private fun startSending(id: Long, paymentKey: String, merchantId: Long, refundKey: String, amount: BigInteger, feeRefund: BigInteger, to: String) {
         ledger.record(Journals.refundAccepted(id, merchantId, amount, feeRefund))
-        withdrawals.request(WithdrawalSource.REFUND, id, to, amount)
+        // 출금 워커는 결제를 모른다. 결제 키와 출금 번호를 이 줄에서 잇는다.
+        LogContext.payment(paymentKey) { withdrawals.request(WithdrawalSource.REFUND, id, to, amount) }
         events.record(
             EventType.REFUND_ACCEPTED,
             paymentKey,

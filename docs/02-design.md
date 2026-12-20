@@ -532,6 +532,24 @@ UPDATE payment
 | 정산 배치 중간 강제 종료 | 재시작 시 실패한 파티션부터 이어서 처리 | 정산 건수와 금액이 정상 실행과 동일 |
 | 출금 전송 직후 프로세스 종료 | 저장된 서명 트랜잭션 재전송 | 온체인 출금 1건, 분개 1건 |
 
+### 10.3 운영 지표와 로그
+
+지표 6종을 `/actuator/prometheus`로 노출하고, 수집기(Prometheus)와 대시보드(Grafana)로 본다(NFR-15, CHN-08).
+
+| 지표 | 이름 | 라벨 | 값 |
+| --- | --- | --- | --- |
+| API 응답 시간 | http\_server\_requests\_seconds | method, uri(경로 형식), status 등 | 요청별 처리 시간 분포. 대시보드는 p95를 쓴다 |
+| 체인 처리 지연 | stablepg\_chain\_scan\_lag\_blocks | 없음 | 최신 블록 − 스캔 커서 |
+| 컨슈머 적체 | stablepg\_consumer\_lag\_records | group, topic | 토픽 끝 오프셋 − 커밋 오프셋. 브로커에서 읽어 컨슈머가 멈춰도 보인다 |
+| Outbox 미발행 건수 | stablepg\_outbox\_unpublished\_events | 없음 | published\_at이 비어 있는 행 수 |
+| 배치 처리 시간 | stablepg\_batch\_last\_duration\_seconds | batch\_job | Job별 마지막 실행이 걸린 시간. 진행 중이면 지금까지 걸린 시간 |
+| 미해결 불일치 건수 | stablepg\_mismatch\_unresolved | type | 상태가 OPEN, INVESTIGATING인 불일치 수 |
+
+- 컨슈머 적체, Outbox, 배치, 불일치 지표는 10초마다 갱신한다. 읽지 못하면 오래된 값을 남기지 않고 비운다.
+- 라벨에 결제 키, 가맹점 ID, 비밀값을 넣지 않는다.
+- 지표 엔드포인트에는 인증이 없다. 배포할 때 외부에서 접근하지 못하게 막는다.
+- 로그에는 추적 ID와 결제 키를 넣는다(NFR-16). 추적 ID는 API 요청과 스캐너·워커·배치의 실행마다 새로 만들고, 컨슈머는 이벤트의 eventId를 쓴다. 한 결제의 전체 경로는 결제 키로 찾는다.
+
 ## 11. 패키지 구조와 테스트 전략
 
 ### 11.1 저장소 구조
@@ -556,7 +574,7 @@ stable-pg/
       stat/                    일별 집계
       batch/                   Job 구성, 실행 진입점
       admin/                   백오피스 API, 승인 요청, 감사 로그
-      common/                  오류 형식, 추적 ID, 설정
+      common/                  오류 형식, 추적 ID, 지표 갱신, 설정
   contracts/                   수집 컨트랙트와 테스트
   admin-web/                   React 백오피스
   deploy/                      docker compose, Kubernetes 매니페스트

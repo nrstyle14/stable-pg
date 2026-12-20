@@ -121,7 +121,9 @@ internal class DefaultWithdrawalService(
         require(amount.signum() > 0) { "출금액은 0보다 커야 합니다" }
         val to = checkDestination(toAddress)
         val existing = try {
-            return store.find(store.insert(source, sourceId, to, amount))!!
+            return store.find(store.insert(source, sourceId, to, amount))!!.also {
+                log.info("출금 요청: withdrawalId={} source={} sourceId={}", it.id, source, sourceId)
+            }
         } catch (e: DuplicateKeyException) {
             // 반복 읽기 격리 수준의 스냅샷에는 방금 커밋된 행이 없을 수 있어 잠금 읽기로 최신 행을 본다.
             store.findBySourceForShare(source, sourceId)!!

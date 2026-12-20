@@ -8,11 +8,13 @@ import io.stablepg.chain.sweep.SweepService
 import io.stablepg.chain.withdrawal.WithdrawalService
 import io.stablepg.chain.withdrawal.WithdrawalSource
 import io.stablepg.chain.withdrawal.WithdrawalStatus
+import io.stablepg.common.trace.LogContext
 import io.stablepg.ledger.JournalType
 import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerAccount
 import io.stablepg.ledger.LedgerQueryService
 import io.stablepg.ledger.LedgerService
+import io.stablepg.payment.PaymentKeyDirectory
 import io.stablepg.payment.PaymentReconService
 import io.stablepg.payment.PaymentSettlementService
 import io.stablepg.payment.PaymentStatus
@@ -123,8 +125,12 @@ internal class DefaultReconProcessing(
     private val payments: PaymentReconService,
     private val approvals: PaymentSettlementService,
     private val settlements: SettlementService,
+    private val paymentKeys: PaymentKeyDirectory,
 ) : ReconProcessing, ReconService {
     private val log = LoggerFactory.getLogger(javaClass)
+
+    private fun withPaymentKey(paymentId: Long, block: () -> Unit) =
+        LogContext.payment(paymentKeys.findKeys(listOf(paymentId))[paymentId], block)
 
     /** 판정 결과. Known은 이미 등록된 같은 원인의 불일치다. */
     private sealed interface Outcome {
@@ -208,7 +214,7 @@ internal class DefaultReconProcessing(
      */
     private fun checkApproval(a: SettlementPayment): Outcome {
         if (!ledgerQuery.hasActiveApproval(a.id)) {
-            log.error("승인 시각이 있는데 승인 분개가 없는 결제입니다: payment={}", a.id)
+            withPaymentKey(a.id) { log.error("승인 시각이 있는데 승인 분개가 없는 결제입니다: payment={}", a.id) }
             return Outcome.Pending
         }
         val linked = chain.transfersOfPayment(a.id).filter { it.direction == TransferDirection.DEPOSIT }
@@ -292,7 +298,7 @@ internal class DefaultReconProcessing(
                 )
                 else -> {
                     // 이벤트 합보다 잔액이 적다. 전송 중인 수집 등으로 생길 수 있고 정의된 불일치 유형이 없어 기록만 한다.
-                    log.warn("입금 주소 잔액이 수집한 이벤트 합보다 적습니다: payment={} block={} diff={}", p.id, pinnedBlock, diff)
+                    withPaymentKey(p.id) { log.warn("입금 주소 잔액이 수집한 이벤트 합보다 적습니다: payment={} block={} diff={}", p.id, pinnedBlock, diff) }
                     Outcome.Pending
                 }
             }

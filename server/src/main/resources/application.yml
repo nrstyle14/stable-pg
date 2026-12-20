@@ -49,14 +49,24 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        # 지표에는 비밀값과 결제·가맹점 식별자를 넣지 않는다.
+        include: health,prometheus
   endpoint:
     health:
       show-details: never
+  metrics:
+    distribution:
+      percentiles-histogram:
+        # 대시보드에서 응답 시간 p95를 계산한다(NFR-15).
+        "[http.server.requests]": true
+      minimum-expected-value:
+        "[http.server.requests]": 1ms
+      maximum-expected-value:
+        "[http.server.requests]": 10s
 
 logging:
   pattern:
-    level: "%5p [%X{traceId:-}]"
+    level: "%5p [%X{traceId:-}] [%X{paymentKey:-}]"
 
 stablepg:
   chain:

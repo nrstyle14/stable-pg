@@ -1,7 +1,9 @@
 package io.stablepg.webhook
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.stablepg.common.trace.LogContext
 import io.stablepg.event.RecordedEvents
+import io.stablepg.event.Topics
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.WebhookUrlPolicy
 import org.slf4j.LoggerFactory
@@ -52,7 +54,7 @@ internal class WebhookWorker(
     fun runOnce(): Int {
         val due = deliveries.claimDue(BATCH_SIZE, LEASE)
         if (due.isEmpty()) return 0
-        executor.invokeAll(due.map { Callable { deliver(it) } }).forEachIndexed { i, result ->
+        executor.invokeAll(due.map { traced(it) }).forEachIndexed { i, result ->
             try {
                 result.get()
             } catch (e: ExecutionException) {
@@ -63,8 +65,12 @@ internal class WebhookWorker(
         return due.size
     }
 
+    /** 전송은 다른 스레드에서 하므로 이번 실행의 추적 ID를 넘긴다. */
+    private fun traced(d: WebhookDelivery): Callable<Unit> = Executors.callable(LogContext.inherit { deliver(d) }, Unit)
+
     private fun deliver(d: WebhookDelivery) {
         val event = events.find(d.eventId)
+        if (event != null && event.eventType().topic == Topics.PAYMENT) LogContext.setPaymentKey(event.aggregateKey)
         if (event == null) {
             // 재시도는 9시간 안에 끝나고 이벤트는 7일 보관하므로 정상 흐름에서는 생기지 않는다. 다시 보내도 본문을 만들 수 없다.
             log.error("웹훅 본문을 만들 이벤트가 없어 실패로 끝냅니다: deliveryId={} eventId={}", d.id, d.eventId)
@@ -81,6 +87,7 @@ internal class WebhookWorker(
             null
         }
         val attempt = d.attempt + 1
+        if (code != null) log.info("웹훅 전송: deliveryId={} eventId={} attempt={} code={}", d.id, d.eventId, attempt, code)
         val retryAfter = WebhookRetryPolicy.delayAfter(attempt)
         when {
             code != null && code in 200..299 -> deliveries.finish(d, WebhookStatus.DELIVERED, code, null)
@@ -138,6 +145,7 @@ internal class WebhookScheduler(private val worker: WebhookWorker) : Initializin
     private val scheduler = ThreadPoolTaskScheduler().apply {
         setPoolSize(1)
         setThreadNamePrefix("webhook-worker-")
+        setTaskDecorator(LogContext::newTrace)
     }
 
     override fun afterPropertiesSet() {
