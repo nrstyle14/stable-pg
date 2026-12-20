@@ -3,6 +3,7 @@ package io.stablepg.support
 import io.stablepg.common.config.Settings
 import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalManagementPort
 import org.springframework.context.annotation.Import
 import org.testcontainers.containers.MySQLContainer
 import org.testcontainers.kafka.KafkaContainer
@@ -25,6 +26,12 @@ import java.util.Base64
 // 테스트에서는 Boot가 지표 노출을 끄므로 켠다. 주기 갱신은 끄고 테스트가 직접 부른다.
 @AutoConfigureObservability(tracing = false)
 abstract class IntegrationTestSupport {
+    @LocalManagementPort
+    private var managementPort = 0
+
+    /** 상태 확인과 지표는 API와 다른 관리 포트에 있다. */
+    protected fun management(path: String) = "http://localhost:$managementPort$path"
+
     companion object {
         val mysql: MySQLContainer<*> = MySQLContainer("mysql:8.4").apply { start() }
         val kafka: KafkaContainer = KafkaContainer("apache/kafka:3.9.1").apply { start() }

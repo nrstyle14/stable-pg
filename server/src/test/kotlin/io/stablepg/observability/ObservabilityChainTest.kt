@@ -113,10 +113,10 @@ class ObservabilityChainTest : WithdrawalChainSupport() {
     fun `TC-NFR-12 처리가 끝난 스레드에 이전 결제 키가 남지 않는다`(output: CapturedOutput) {
         val api = SignedApiClient(rest, register())
         val paymentKey = createPayment(api)["paymentKey"].asText()
-        repeat(30) { rest.getForEntity("/actuator/health", String::class.java) }
+        repeat(30) { rest.getForEntity("/no-such-path", String::class.java) }
 
-        val health = lines(output).filter { "GET /actuator/health" in it.text }
-        assertThat(health).hasSizeGreaterThanOrEqualTo(30).allMatch { it.paymentKey.isEmpty() }
+        val others = lines(output).filter { "GET /no-such-path 404" in it.text }
+        assertThat(others).hasSizeGreaterThanOrEqualTo(30).allMatch { it.paymentKey.isEmpty() }
         assertThat(lines(output)).anyMatch { it.paymentKey == paymentKey }
     }
 
@@ -240,6 +240,13 @@ class ObservabilityChainTest : WithdrawalChainSupport() {
         assertThat(cleared.getValue("""stablepg_batch_last_duration_seconds{batch_job="paymentExpireJob"}""")).isNaN()
     }
 
+    @Test
+    fun `TC-NFR-14 지표와 상태 확인은 API 포트로 열리지 않는다`() {
+        listOf("/actuator", "/actuator/health", "/actuator/prometheus").forEach {
+            assertThat(rest.getForEntity(it, String::class.java).statusCode.value()).describedAs(it).isEqualTo(404)
+        }
+    }
+
     // ---- 도우미 ----
 
     private val mismatchKey = "payment:obs-${Ulid.next()}"
@@ -287,7 +294,7 @@ class ObservabilityChainTest : WithdrawalChainSupport() {
         LOG_LINE.find(line)?.let { LogLine(it.groupValues[1], it.groupValues[2], line) }
     }
 
-    private fun scrape(): String = rest.getForEntity("/actuator/prometheus", String::class.java).also { assertThat(it.statusCode.value()).isEqualTo(200) }.body!!
+    private fun scrape(): String = rest.getForEntity(management("/actuator/prometheus"), String::class.java).also { assertThat(it.statusCode.value()).isEqualTo(200) }.body!!
 
     /** 시계열 이름(라벨 포함)별 값. */
     private fun samples(): Map<String, Double> = scrape().lines().filter { it.isNotBlank() && !it.startsWith("#") }

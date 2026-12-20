@@ -11,5 +11,5 @@ RUN useradd --system --uid 10001 stablepg
 WORKDIR /app
 COPY --from=build /workspace/build/libs/*.jar app.jar
 USER stablepg
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["java", "-Duser.timezone=UTC", "-jar", "/app/app.jar"]

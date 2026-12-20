@@ -88,7 +88,7 @@ docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
 ```
 
 ```bash
-curl -i http://localhost:8080/actuator/health
+curl -i http://localhost:8081/actuator/health
 ```
 
 수수료율 100bps인 가맹점 A를 만든다. 출력된 API 키와 서명 비밀키를 셸 변수 `API_KEY`, `API_SECRET`에만 넣는다.

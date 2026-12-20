@@ -7,4 +7,4 @@ scrape_configs:
   - job_name: stablepg
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ["app:8080"]
+      - targets: ["app:8081"]

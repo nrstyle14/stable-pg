@@ -46,6 +46,9 @@ spring:
     time-zone: UTC
 
 management:
+  server:
+    # 상태 확인과 지표는 인증이 없으므로 API 포트(8080)와 나눈다. 이 포트는 외부에 공개하지 않는다.
+    port: 8081
   endpoints:
     web:
       exposure:

@@ -21,18 +21,18 @@ class TraceIdIntegrationTest : IntegrationTestSupport() {
 
     @Test
     fun `TC-NFR-12 모든 응답에 추적 ID 헤더가 붙고 요청 로그에 같은 추적 ID가 남는다`(output: CapturedOutput) {
-        val response = rest.getForEntity("/actuator/health", String::class.java)
+        val response = rest.getForEntity("/no-such-path", String::class.java)
 
         val traceId = response.headers.getFirst(TraceIdFilter.HEADER)
         assertThat(traceId).matches(ulid.toPattern())
         assertThat(output.out.lines())
-            .anyMatch { it.contains("[$traceId]") && it.contains("GET /actuator/health 200") }
+            .anyMatch { it.contains("[$traceId]") && it.contains("GET /no-such-path 404") }
     }
 
     @Test
     fun `TC-NFR-12 요청마다 다른 추적 ID를 부여한다`() {
         val ids = (1..20).map {
-            rest.getForEntity("/actuator/health", String::class.java).headers.getFirst(TraceIdFilter.HEADER)
+            rest.getForEntity("/no-such-path", String::class.java).headers.getFirst(TraceIdFilter.HEADER)
         }
 
         assertThat(ids).doesNotContainNull().doesNotHaveDuplicates()

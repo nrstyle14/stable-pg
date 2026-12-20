@@ -58,6 +58,8 @@ services:
         condition: service_healthy
     ports:
       - "8080:8080"
+      # 상태 확인과 지표(인증 없음). 이 컴퓨터에서만 열리고, Prometheus는 내부 네트워크로 읽는다.
+      - "127.0.0.1:8081:8081"
     environment:
       CHAIN_ID: ${CHAIN_ID:-}
       CHAIN_RPC_URL: ${CHAIN_RPC_URL:-}

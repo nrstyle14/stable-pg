@@ -117,10 +117,10 @@ Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 
    docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
    ```
 
-3. 상태를 확인합니다. 모든 응답의 `X-Trace-Id` 헤더에 추적 ID가 붙습니다.
+3. 상태를 확인합니다. 상태 확인과 지표는 API(8080)와 다른 관리 포트(8081)에 있고 이 컴퓨터에서만 열립니다. API 응답에는 `X-Trace-Id` 헤더로 추적 ID가 붙습니다.
 
    ```bash
-   curl -i http://localhost:8080/actuator/health
+   curl -i http://localhost:8081/actuator/health
    ```
 
 4. 로컬 개발용 가맹점을 만듭니다. API 키와 서명 비밀키는 실행할 때 새로 만들어 화면에 한 번만 출력합니다.
@@ -165,7 +165,7 @@ Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 
 
    `http://localhost:5173`에서 5번에서 만든 계정으로 로그인합니다. 화면의 시각은 한국 시간입니다.
 
-7. 운영 지표를 봅니다. 2번에서 함께 뜬 Grafana를 `http://localhost:3000`에서 로그인 없이 엽니다(보기 전용, 이 컴퓨터에서만 접속). API 응답 시간, 체인 처리 지연, 컨슈머 적체, Outbox 미발행 건수, 배치 처리 시간, 미해결 불일치 건수가 나옵니다. 대시보드 정의는 `deploy/observability/`에 있습니다. 지표 원본은 `http://localhost:8080/actuator/prometheus`이며 인증이 없으므로 외부에 공개하지 않습니다.
+7. 운영 지표를 봅니다. 2번에서 함께 뜬 Grafana를 `http://localhost:3000`에서 로그인 없이 엽니다(보기 전용, 이 컴퓨터에서만 접속). API 응답 시간, 체인 처리 지연, 컨슈머 적체, Outbox 미발행 건수, 배치 처리 시간, 미해결 불일치 건수가 나옵니다. 대시보드 정의는 `deploy/observability/`에 있습니다. 지표 원본은 `http://localhost:8081/actuator/prometheus`이며 인증이 없으므로 이 포트를 외부에 공개하지 않습니다.
 
    로그는 `수준 [추적 ID] [결제 키]` 형식입니다. 결제 키로 찾으면 API, 스캐너, 컨슈머, 수집 워커의 처리 경로가 이어서 나옵니다. 컨슈머 로그의 추적 ID는 이벤트의 `eventId`입니다.
 

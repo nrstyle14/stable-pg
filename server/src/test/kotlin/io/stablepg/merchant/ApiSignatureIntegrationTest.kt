@@ -117,7 +117,8 @@ class ApiSignatureIntegrationTest : IntegrationTestSupport() {
 
     @Test
     fun `TC-PAY-18 가맹점 API 밖의 경로에는 서명 검증을 적용하지 않는다`() {
-        assertThat(rest.getForEntity("/actuator/health", String::class.java).statusCode).isEqualTo(HttpStatus.OK)
+        // 없는 경로다. 서명 검증이 적용됐다면 401이 난다.
+        assertThat(rest.getForEntity("/no-such-path", String::class.java).statusCode).isEqualTo(HttpStatus.NOT_FOUND)
     }
 
     private fun assertRejected(response: ResponseEntity<String>) {
