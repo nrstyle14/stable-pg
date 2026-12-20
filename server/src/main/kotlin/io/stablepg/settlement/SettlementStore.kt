@@ -94,19 +94,20 @@ internal class SettlementStore(private val jdbc: JdbcTemplate, private val clock
         ).toMap()
     }
 
-    /** 명세를 넣는다. 같은 (item_type, item_id)가 이미 있으면 무시한다(uk_item). */
+    /**
+     * 명세를 넣는다. 같은 (item_type, item_id)가 이미 있으면 무시한다(uk_item).
+     * 한 행씩 보내면 100만 건 정산에서 왕복이 시간을 차지하므로 다중 행으로 넣는다(docs/performance.md).
+     */
     fun insertItems(items: List<Pair<Long, NewSettlementItem>>) {
-        if (items.isEmpty()) return
-        jdbc.batchUpdate(
-            """
-            INSERT INTO settlement_item (settlement_id, item_type, item_id, amount, fee_amount)
-            VALUES (?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE id = id
-            """.trimIndent(),
-            items.map { (settlementId, item) ->
-                arrayOf<Any>(settlementId, item.itemType.name, item.itemId, item.amount.toBigDecimal(), item.fee.toBigDecimal())
-            },
-        )
+        items.chunked(ITEMS_PER_INSERT).forEach { part ->
+            jdbc.update(
+                "INSERT INTO settlement_item (settlement_id, item_type, item_id, amount, fee_amount) VALUES " +
+                    part.joinToString(",") { "(?, ?, ?, ?, ?)" } + " ON DUPLICATE KEY UPDATE id = settlement_item.id",
+                *part.flatMap { (settlementId, item) ->
+                    listOf(settlementId, item.itemType.name, item.itemId, item.amount.toBigDecimal(), item.fee.toBigDecimal())
+                }.toTypedArray(),
+            )
+        }
     }
 
     /**
@@ -205,6 +206,7 @@ internal class SettlementStore(private val jdbc: JdbcTemplate, private val clock
     private fun now(): LocalDateTime = LocalDateTime.ofInstant(Instant.now(clock).truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC)
 
     companion object {
+        private const val ITEMS_PER_INSERT = 1000
         private const val SELECT =
             "SELECT id, merchant_id, settle_date, approved_amount, refunded_amount, fee_amount, carry_in_amount, payout_amount, status FROM settlement"
     }

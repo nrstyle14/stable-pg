@@ -16,6 +16,7 @@
 | [설계 문서](docs/02-design.md) | 원장 분개 규칙, API 명세, 이벤트 설계, 체인 연동, 배치 Job, 동시성 설계 | 20분 |
 | [DB 설계](docs/03-database.md) | 23개 테이블의 ERD와 DDL, 관계 정의, 인덱스 설계 근거 | 15분 |
 | [QA 문서](docs/04-qa.md) | 요구사항에 연결된 테스트 케이스 118건과 인수 테스트 | 10분 |
+| [성능 측정 결과](docs/performance.md) | API 부하, 정산 100만 건, 결제 1,000만 건 조회의 측정값과 튜닝 기록 | 10분 |
 | [개발 진행 방식](docs/process/work-packages.md) | 작업 단위 25개와 단위별 완료 조건 | 5분 |
 
 ## 아키텍처
@@ -163,6 +164,12 @@ Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 
    ```
 
    `http://localhost:5173`에서 5번에서 만든 계정으로 로그인합니다. 화면의 시각은 한국 시간입니다.
+
+7. (선택) 성능 측정용 합성 거래를 만듭니다. 인자는 결제 건수, 가맹점 수, 시작일, 종료일입니다. 측정 전용 DB에서만 쓰며, API로 만든 결제가 있는 DB에서는 거부됩니다. 이 데이터로 정산을 돌리면 무작위 주소로 지급 출금이 만들어지므로 실제 테스트넷 RPC에 연결하지 않습니다. 측정 방법과 결과는 [docs/performance.md](docs/performance.md)에 있습니다.
+
+   ```bash
+   deploy/sample-data.sh 1000000 100 2026-01-10 2026-01-10
+   ```
 
 테스트는 `server/`에서 `./gradlew test`로 실행합니다. 통합 테스트는 Testcontainers로 MySQL을 띄우므로 Docker가 실행 중이어야 합니다. 백오피스 화면 테스트는 `npm --prefix admin-web test`로 실행합니다. 1단계 인수 테스트(QA 7.1의 케이스와 로컬 EVM 노드 종단 흐름)만 돌리려면 `./gradlew acceptanceTest`를 실행합니다. GIWA Sepolia에서 같은 흐름을 수동으로 확인하는 절차는 [docs/e2e-testnet.md](docs/e2e-testnet.md)에 있으며, 아직 실행하지 않았습니다.
 

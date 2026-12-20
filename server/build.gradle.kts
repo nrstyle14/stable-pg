@@ -65,6 +65,20 @@ tasks.register<JavaExec>("generateDepositKeys") {
     mainClass.set("io.stablepg.tools.DepositKeyGeneratorKt")
 }
 
+tasks.register<JavaExec>("apiLoadTest") {
+    description = "결제 생성·조회 API에 부하를 주고 응답 시간을 잰다(TC-NFR-04). 환경 변수는 ApiLoadTest.kt 참고."
+    group = "tools"
+    classpath = tools.runtimeClasspath
+    mainClass.set("io.stablepg.tools.ApiLoadTestKt")
+}
+
+tasks.register<JavaExec>("indexCheck") {
+    description = "DB 설계 9.2의 조회가 의도한 인덱스를 타는지 확인한다(TC-NFR-06). 환경 변수는 IndexCheck.kt 참고."
+    group = "tools"
+    classpath = tools.runtimeClasspath
+    mainClass.set("io.stablepg.tools.IndexCheckKt")
+}
+
 kotlin {
     compilerOptions {
         freeCompilerArgs.addAll("-Xjsr305=strict")

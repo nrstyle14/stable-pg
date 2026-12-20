@@ -107,9 +107,13 @@ internal class ScanStore(private val jdbc: JdbcTemplate) {
         TransferStatus.DETECTED.name, blockNumber, blockHash, id, TransferStatus.ORPHANED.name,
     ) == 1
 
-    /** 블록 번호가 number보다 큰, ORPHANED가 아닌 전송. 리오그 무효화 대상. */
+    /**
+     * 블록 번호가 number보다 큰, ORPHANED가 아닌 전송. 리오그 무효화 대상.
+     * 상태를 하나씩 적어야 ix_transfer_confirm(status, block_number)의 범위만 읽고 잠근다. `status <> 'ORPHANED'`로 쓰면
+     * 전송 테이블 전체를 읽으며 잠근다(docs/performance.md).
+     */
     fun lockLiveTransfersAbove(number: Long): List<StoredTransfer> = jdbc.query(
-        "$SELECT_TRANSFER WHERE block_number > ? AND status <> 'ORPHANED' ORDER BY block_number, id FOR UPDATE",
+        "$SELECT_TRANSFER WHERE status IN (${LIVE.joinToString(",") { "'${it.name}'" }}) AND block_number > ? ORDER BY block_number, id FOR UPDATE",
         { rs, _ -> mapTransfer(rs) },
         number,
     )
@@ -143,6 +147,7 @@ internal class ScanStore(private val jdbc: JdbcTemplate) {
     private fun utc(now: Instant) = LocalDateTime.ofInstant(now, ZoneOffset.UTC)
 
     companion object {
+        private val LIVE = TransferStatus.entries - TransferStatus.ORPHANED
         private const val SELECT_TRANSFER =
             "SELECT id, tx_hash, log_index, block_number, block_hash, from_address, to_address, amount, direction, status FROM chain_transfer"
     }

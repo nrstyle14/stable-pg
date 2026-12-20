@@ -187,18 +187,7 @@ class BatchJobLauncher internal constructor(
         jobExplorer.findRunningJobExecutions(jobName).filter { it.jobParameters.getString(parameter) == value }
 
     private fun failExecution(execution: JobExecution): Long {
-        val now = LocalDateTime.ofInstant(Instant.now(clock), ZoneOffset.UTC)
-        val exit = ExitStatus.FAILED.addExitDescription("멈춘 실행 정리")
-        execution.stepExecutions.filter { it.status.isRunning }.forEach { step ->
-            step.status = BatchStatus.FAILED
-            step.exitStatus = exit
-            step.setEndTime(now)
-            jobRepository.update(step)
-        }
-        execution.status = BatchStatus.FAILED
-        execution.exitStatus = exit
-        execution.setEndTime(now)
-        jobRepository.update(execution)
+        jobRepository.failStale(execution, LocalDateTime.ofInstant(Instant.now(clock), ZoneOffset.UTC))
         log.warn("멈춘 배치 실행 정리: job={} executionId={}", execution.jobInstance.jobName, execution.id)
         return execution.id
     }
@@ -241,4 +230,19 @@ class BatchJobLauncher internal constructor(
         const val RERUN = "rerun"
         const val REQUESTED_BY = "requestedBy"
     }
+}
+
+/** 진행 중으로 남은 실행과 그 스텝을 FAILED로 끝낸다. 실행 잠금([BatchLock])을 잡아 살아 있는 실행이 없음을 확인한 뒤에만 부른다. */
+internal fun JobRepository.failStale(execution: JobExecution, now: LocalDateTime) {
+    val exit = ExitStatus.FAILED.addExitDescription("멈춘 실행 정리")
+    execution.stepExecutions.filter { it.status.isRunning }.forEach { step ->
+        step.status = BatchStatus.FAILED
+        step.exitStatus = exit
+        step.setEndTime(now)
+        update(step)
+    }
+    execution.status = BatchStatus.FAILED
+    execution.exitStatus = exit
+    execution.setEndTime(now)
+    update(execution)
 }

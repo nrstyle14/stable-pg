@@ -102,3 +102,5 @@ stablepg:
     settlement-partitions: 4
     # dailyStatJob의 rebuildStep 파티션 수(가맹점 ID 범위로 나눈다)
     stat-partitions: 4
+    # sampleDataJob의 파티션 수(거래 번호 범위로 나눈다)
+    sample-partitions: 4
