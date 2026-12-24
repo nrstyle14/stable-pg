@@ -61,6 +61,7 @@ class BlockScannerChainTest : ChainTestSupport() {
 
     @Test
     fun `TC-CHN-01 전송을 DEPOSIT, SWEEP, WITHDRAWAL로 분류하고 어느 쪽도 아닌 전송은 저장하지 않는다`() {
+        val cursorBefore = cursor()
         val deposit = newDepositAddress()
         val outsider = "0x" + "12".repeat(20)
         val depositTx = anvil.transfer(token, anvil.funder, deposit, amount)
@@ -77,8 +78,10 @@ class BlockScannerChainTest : ChainTestSupport() {
         assertThat(transfer(sweepTx)["direction"]).isEqualTo("SWEEP")
         assertThat(transfer(withdrawalTx)["direction"]).isEqualTo("WITHDRAWAL")
         assertThat(transferCount(ignoredTx)).isZero()
-        // 발행(0x0 → 수탁 지갑)도 어느 쪽에도 해당하지 않는다.
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chain_transfer WHERE from_address = ?", Int::class.java, ZERO_ADDRESS)).isZero()
+        // 발행(0x0 → 수탁 지갑)도 어느 쪽에도 해당하지 않는다. DB를 함께 쓰는 다른 테스트가 입금 주소로 발행한 전송은 세지 않도록 이 테스트의 블록만 본다.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM chain_transfer WHERE from_address = ? AND block_number > ?", Int::class.java, ZERO_ADDRESS, cursorBefore,
+        )).isZero()
         // 이벤트 키: 입금은 수신 주소, 수집은 송신 입금 주소
         assertThat(outboxKey("transfer.detected", transfer(depositTx)["id"] as Long)).isEqualTo(deposit)
         assertThat(outboxKey("transfer.detected", transfer(sweepTx)["id"] as Long)).isEqualTo(deposit)
@@ -137,7 +140,7 @@ class BlockScannerChainTest : ChainTestSupport() {
         assertThat(row["status"]).isEqualTo("DETECTED")
 
         anvil.revert(snapshot)
-        anvil.shiftNextBlockTime(1_000)
+        anvil.changeMiner()
         anvil.mine(3)
         assertThat(anvil.blockHash(common + 1)).isNotEqualTo(oldHash)
 
@@ -167,7 +170,7 @@ class BlockScannerChainTest : ChainTestSupport() {
         val oldHash = transfer(tx)["block_hash"] as String
 
         anvil.revert(snapshot)
-        anvil.shiftNextBlockTime(2_000)
+        anvil.changeMiner()
         val again = anvil.transfer(token, anvil.funder, address, amount, fixed)
         anvil.mine(1)
         assertThat(again).isEqualTo(tx)

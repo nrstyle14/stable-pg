@@ -165,6 +165,8 @@ internal class ReconciliationJobConfig {
      * 한 번 실행에 주소 200개를 처리하고 CONTINUABLE을 돌려준다. 진행 위치(구간, 마지막 ID)와 온체인 합계는 스텝 실행 컨텍스트에 둔다.
      * 구간 0은 기준일에 만든 결제의 입금 주소, 구간 1은 수집이 확정되지 않은 입금 주소, 구간 2는 수탁 지갑과 합계 비교다.
      * 합계 비교(REC-06)는 등록할 불일치 유형이 없어 결과를 로그로 남긴다.
+     * 원장은 컨펌 수를 채운 전송만 반영하므로 합계 비교에는 고정 블록보다 컨펌 수만큼 앞선 블록의 잔액을 쓴다. 두 블록 사이에
+     * 수집한 전송이 있는 입금 주소만 다시 읽는다. 그 밖의 주소는 고정 블록의 잔액을 써서, 방금 등록한 미감지 입금이 원장과 어긋나지 않게 한다.
      */
     @Bean
     @StepScope
@@ -180,20 +182,21 @@ internal class ReconciliationJobConfig {
         val date = LocalDate.parse(dateText)
         val tx = TransactionTemplate(transactionManager)
         val token = properties.token.normalizedAddress
+        val confirmedBlock = maxOf(0L, pinnedBlock - properties.chain.confirmations)
         return Tasklet { _, chunk ->
             val context = chunk.stepContext.stepExecution.executionContext
             val phase = context.getInt(PHASE, 0)
             val lastId = context.getLong(LAST_ID, 0L)
             val onchainTotal = BigInteger(context.getString(ONCHAIN_DEPOSIT, "0"))
             if (phase == 2) {
-                val vault = rpc.tokenBalanceAt(token, properties.vault.normalizedAddress, pinnedBlock)
+                val vault = rpc.tokenBalanceAt(token, properties.vault.normalizedAddress, confirmedBlock)
                 val (deposit, vaultLedger) = recon.custodyBalances()
                 if (onchainTotal == deposit && vault == vaultLedger) {
-                    log.info("수탁 자산 잔액이 원장과 일치합니다: block={} deposit={} vault={}", pinnedBlock, deposit, vault)
+                    log.info("수탁 자산 잔액이 원장과 일치합니다: block={} deposit={} vault={}", confirmedBlock, deposit, vault)
                 } else {
                     log.error(
                         "수탁 자산 잔액이 원장과 다릅니다(REC-06): block={} 입금주소합={} CUSTODY_DEPOSIT={} 수탁지갑={} CUSTODY_VAULT={}",
-                        pinnedBlock, onchainTotal, deposit, vault, vaultLedger,
+                        confirmedBlock, onchainTotal, deposit, vault, vaultLedger,
                     )
                 }
                 return@Tasklet RepeatStatus.FINISHED
@@ -203,7 +206,9 @@ internal class ReconciliationJobConfig {
             val targets = page.targets.distinctBy { it.address }
             val balances = targets.associate { it.address to rpc.tokenBalanceAt(token, it.address, pinnedBlock) }
             if (targets.isNotEmpty()) tx.executeWithoutResult { recon.checkBalances(runId, date, pinnedBlock, targets, balances) }
-            context.putString(ONCHAIN_DEPOSIT, balances.values.fold(onchainTotal, BigInteger::add).toString())
+            val moved = recon.movedAddresses(balances.keys.toList(), confirmedBlock, pinnedBlock)
+            val confirmed = balances.map { (address, balance) -> if (address in moved) rpc.tokenBalanceAt(token, address, confirmedBlock) else balance }
+            context.putString(ONCHAIN_DEPOSIT, confirmed.fold(onchainTotal, BigInteger::add).toString())
             if (page.exhausted) {
                 context.putInt(PHASE, phase + 1)
                 context.putLong(LAST_ID, 0L)

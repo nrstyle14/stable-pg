@@ -1,5 +1,6 @@
 package io.stablepg.batch
 
+import io.stablepg.chain.scanner.ScanProgressService
 import io.stablepg.payment.ExpirablePayment
 import io.stablepg.payment.PaymentExpiryService
 import org.slf4j.LoggerFactory
@@ -19,7 +20,8 @@ import org.springframework.transaction.PlatformTransactionManager
 import java.time.Instant
 
 /**
- * paymentExpireJob(설계 9.3, PAY-07). 기준 시각 runAt에 만료된 REQUESTED 결제를 EXPIRED로 바꾼다.
+ * paymentExpireJob(설계 9.3, PAY-07). 기준 시각에 만료된 REQUESTED 결제를 EXPIRED로 바꾼다.
+ * 기준 시각은 runAt과 스캐너가 읽은 마지막 블록의 시각 중 이른 쪽이다([cutoff]). RPC 장애로 스캔이 멈추면 만료도 멈춘다.
  * expireStep은 청크 500이다. 리더는 기본키 범위로 페이지를 넘기고, 라이터는 아직 REQUESTED인 행만 바꾼다.
  *
  * 만료 대기 건이 많으면 한 번에 최대 stablepg.batch.expire-max-per-run건만 처리하고 멈춘다. 남은 건은 다음 분 실행이
@@ -54,13 +56,21 @@ internal class PaymentExpireJobConfig {
         @Value("#{jobParameters['$RUN_AT']}") runAt: String,
         @Value("\${stablepg.batch.expire-max-per-run}") maxPerRun: Int,
         payments: PaymentExpiryService,
-    ): ItemStreamReader<ExpirablePayment> = ExpiredPaymentReader(payments, Instant.parse(runAt), CHUNK, maxPerRun)
+        scan: ScanProgressService,
+    ): ItemStreamReader<ExpirablePayment> = ExpiredPaymentReader(payments, cutoff(Instant.parse(runAt), scan.scannedUntil()), CHUNK, maxPerRun)
 
     @Bean
     fun expireWriter(payments: PaymentExpiryService): ItemWriter<ExpirablePayment> =
         ItemWriter { chunk -> chunk.items.forEach { payments.expire(it) } }
 
     companion object {
+        /**
+         * 만료 기준 시각(설계 9.3). 스캐너가 읽은 마지막 블록의 시각이 runAt보다 이르면 그 시각까지만 만료한다.
+         * 그 뒤 블록에 만료 전 입금이 있을 수 있어서다. 스캐너가 한 번도 돌지 않았거나 블록 시각을 모르면 runAt을 쓴다.
+         */
+        fun cutoff(runAt: Instant, scannedUntil: Instant?): Instant =
+            if (scannedUntil != null && scannedUntil.isBefore(runAt)) scannedUntil else runAt
+
         const val JOB_NAME = "paymentExpireJob"
         const val RUN_AT = "runAt"
         private const val CHUNK = 500

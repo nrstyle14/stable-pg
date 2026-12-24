@@ -4,9 +4,13 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import java.math.BigInteger
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 
 /** 확정된 전송 중 출금 워커가 대조하는 값. 주소는 소문자다. */
-data class ConfirmedTransfer(val transferId: Long, val toAddress: String, val amount: java.math.BigInteger)
+data class ConfirmedTransfer(val transferId: Long, val toAddress: String, val amount: BigInteger)
 
 /**
  * chain_transfer를 다루는 공개 서비스. payment-matcher가 결제 매칭 연결에, 출금 워커가 출금 확정 확인에 쓴다.
@@ -31,6 +35,15 @@ interface ChainTransferService {
 
     /** 트랜잭션 해시의 전송에 연결된 결제 ID(백오피스 결제 검색, DB 설계 9.3). uk_transfer_log를 탄다. */
     fun paymentIdsByTxHash(txHash: String): List<Long>
+
+    /** 전송이 들어간 블록의 블록 시각. 블록 시각 컬럼을 넣기 전에 저장한 전송이면 null이다. */
+    fun blockTime(transferId: Long): Instant?
+
+    /**
+     * 이 입금 주소에, 블록 시각이 before보다 이른 무효화되지 않은 DEPOSIT 전송 중 결제에 연결되지 않았고 minAmount 이상인 것이 있는지.
+     * 만료 Job이 입금 매칭이 아직 처리하지 않은 만료 전 입금을 앞질러 결제를 만료하지 않게 하는 확인이다(설계 9.3). ix_transfer_to를 탄다.
+     */
+    fun hasUnmatchedDepositBefore(toAddress: String, minAmount: BigInteger, before: Instant): Boolean
 }
 
 @Service
@@ -39,6 +52,19 @@ internal class JdbcChainTransferService(private val jdbc: JdbcTemplate) : ChainT
     override fun paymentIdsByTxHash(txHash: String): List<Long> = jdbc.queryForList(
         "SELECT DISTINCT payment_id FROM chain_transfer WHERE tx_hash = ? AND payment_id IS NOT NULL", Long::class.java, txHash.lowercase(),
     )
+
+    override fun blockTime(transferId: Long): Instant? = jdbc.query(
+        "SELECT block_timestamp FROM chain_transfer WHERE id = ?",
+        { rs, _ -> rs.getTimestamp(1)?.toLocalDateTime()?.toInstant(ZoneOffset.UTC) },
+        transferId,
+    ).firstOrNull()
+
+    override fun hasUnmatchedDepositBefore(toAddress: String, minAmount: BigInteger, before: Instant): Boolean = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM chain_transfer WHERE to_address = ? AND direction = 'DEPOSIT' AND status <> 'ORPHANED' " +
+            "AND payment_id IS NULL AND amount >= ? AND block_timestamp < ?",
+        Int::class.java,
+        toAddress.lowercase(), minAmount.toBigDecimal(), LocalDateTime.ofInstant(before, ZoneOffset.UTC),
+    )!! > 0
 
     override fun paymentOf(transferId: Long): Long? = jdbc.query(
         "SELECT payment_id FROM chain_transfer WHERE id = ?",

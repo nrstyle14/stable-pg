@@ -375,7 +375,8 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 
 - 호출 실패는 간격을 늘려 가며 재시도한다. 연속 실패가 기준을 넘으면 보조 엔드포인트로 전환한다(CHN-05).
 - 스캐너가 멈춰도 결제 생성과 조회는 DB만 사용하므로 계속 동작한다(NFR-10).
-- 복구 후에는 커서부터 이어서 수집하므로 누락이 없다. 만료 시각이 지난 결제에 들어온 입금은 지연 입금 불일치로 등록된다.
+- 복구 후에는 커서부터 이어서 수집하므로 누락이 없다. 입금이 만료 뒤에 들어왔는지는 처리 시각이 아니라 입금이 들어간 블록의 시각(chain\_transfer.block\_timestamp)으로 판단한다. 블록 시각이 만료 시각과 같거나 늦은 입금, 그리고 만료·취소된 결제에 들어온 입금은 지연 입금 불일치로 등록된다.
+- 만료 Job은 스캐너가 읽은 마지막 블록의 시각까지만 만료한다(9.3). 그래서 RPC가 멈춘 동안에는 결제가 만료되지 않고, 복구 후 블록 시각이 만료 전인 입금은 정상 승인된다.
 
 ## 9. 배치 Job 설계
 
@@ -406,7 +407,9 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | --- | --- | --- |
 | expireStep | 청크 500 | 리더는 status가 REQUESTED이고 expires\_at이 지난 결제를 ix\_payment\_expire로 조회한다. 라이터는 status가 여전히 REQUESTED인 행만 EXPIRED로 바꾸고, 바뀐 건에 한해 상태 이력과 payment.expired Outbox를 기록한다 |
 
-- 기준 시각 파라미터는 runAt이다. 스케줄 실행은 실행 시각을 분 단위로 자른 값을 쓰고, 미래 시각은 받지 않는다. expires\_at이 runAt과 같거나 이전이면 만료다.
+- 기준 시각 파라미터는 runAt이다. 스케줄 실행은 실행 시각을 분 단위로 자른 값을 쓰고, 미래 시각은 받지 않는다.
+- 만료 기준 시각은 runAt과, 스캐너 커서 블록의 블록 시각(scanned\_block.block\_timestamp) 중 이른 쪽이다. expires\_at이 기준 시각과 같거나 이전이면 만료다. 커서가 없거나 블록 시각을 모르거나 스캐너를 끈 실행이면 runAt을 쓴다. 블록이 생기지 않으면 커서 블록의 시각이 멈추므로 만료도 다음 블록까지 미뤄진다.
+- 라이터는 그 결제의 입금 주소에 블록 시각이 만료 전이고, 결제에 연결되지 않았으며, 요청 금액 이상인 무효화되지 않은 입금 전송이 있으면 만료하지 않는다. 입금 매칭이 아직 처리하지 않은 입금이다. 다음 실행에서 다시 판정한다.
 - 리더는 ix\_payment\_expire만 읽는 조회로 기본키 순서의 페이지를 고른 뒤, 페이지에 든 행만 기본키로 다시 읽는다.
 - 한 실행은 최대 stablepg.batch.expire-max-per-run건(기본 10,000)만 처리한다. 남은 건은 다음 분 실행이 이어서 처리한다.
 - 1분마다 JobInstance가 생기므로, 실행이 모두 끝났고 보관 기간(stablepg.batch.history-retention-days, 기본 7일)이 지난 이 Job의 실행 이력은 매시 정리한다. 기준일 Job의 이력은 지우지 않는다. 지우면 같은 기준일이 rerun 없이 다시 실행될 수 있기 때문이다.
@@ -428,6 +431,7 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 - 정산 상태는 CALCULATED에서 CONFIRMED, CARRIED\_OVER, HELD로 간다. 지급 출금이 확정되면 PAID, 실패하면 PAYOUT\_FAILED다. 운영자가 지급을 재시도하면 PAYOUT\_REQUESTED가 되고 다시 PAID 또는 PAYOUT\_FAILED로 간다.
 - 보류 가맹점이거나 정산 지갑으로 출금할 수 없는 주소면 HELD로 둔다.
 - 보류는 가맹점 단위(merchant.settlement\_hold)다. 운영자가 정산을 보류하면 그 가맹점의 플래그를 켜고, 이미 확정·지급 중인 정산은 그대로 둔다. 보류 해제는 승인자의 승인을 거친다. 승인되면 플래그를 끄고 그 가맹점의 HELD 정산을 모두 CONFIRMED로 바꿔 SETTLEMENT\_CONFIRMED 분개, withdrawal 생성, Outbox 기록을 한 트랜잭션으로 처리한다(HELD → CONFIRMED). 정산 지갑으로 출금할 수 없으면 HELD로 남는다.
+- 자동 보류(STL-09, SETTLEMENT\_AUTO\_HOLD)를 켜면 settlement-holder가 mismatch.opened를 받아 그 가맹점의 플래그를 켠다. 해제는 위와 같은 승인 절차로만 한다. 이때 그 가맹점에 해결되지 않은(OPEN, INVESTIGATING) 불일치가 남아 있으면 해제 승인을 거절한다(INVALID\_STATUS).
 - 승인이 기준일을 넘겨 늦게 확정된 결제는 다음 기준일에 포함된다. 어느 정산에도 들지 못한 건은 대사에서 정산 누락으로 잡는다.
 
 ### 9.5 reconciliationJob
@@ -449,11 +453,11 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 #### 대상과 판정
 
 - 대상은 기준일(KST)의 하루다. 2번과 4번은 전송의 감지 시각(chain\_transfer.created\_at), 3번과 6번은 결제의 승인 시각으로 기준일을 정한다.
-- 2번: 결제가 연결된 전송은 승인 분개가 있으면 일치다. 결제가 연결되지 않은 전송은 실시간 경로와 같은 규칙(입금액과 결제 금액, 만료 시각, 결제 상태)으로 과소·과다·중복·지연 입금을 판정한다. 아직 판정할 수 없는 건(만료 전의 미달 입금 등)은 대상 건수에만 넣는다.
+- 2번: 결제가 연결된 전송은 승인 분개가 있으면 일치다. 결제가 연결되지 않은 전송은 실시간 경로와 같은 규칙(입금액과 결제 금액, 블록 시각과 만료 시각, 결제 상태)으로 과소·과다·중복·지연 입금을 판정한다. 아직 판정할 수 없는 건(만료 전의 미달 입금 등)은 대상 건수에만 넣는다.
 - 3번: 승인 결제에 CONFIRMED 상태의 DEPOSIT 전송이 연결돼 있으면 일치, DETECTED 전송만 있으면 보류, 연결된 전송이 없거나 ORPHANED면 소실 트랜잭션이다. 대사는 결제를 되돌리지 않고 소실 트랜잭션만 등록한다. 역분개는 운영자 조치다.
 - 4번: 해시가 같은 withdrawal이 있고 금액과 받는 주소가 같으며 CONFIRMED이고 원천별 완료 분개가 있으면 일치다. 아직 SIGNED·SENT면 보류, 없거나 다르면 출금 불일치다.
 - 5번 대상은 기준일에 만든 결제의 입금 주소와, 아직 확정되지 않은 수집(REQUESTED, SENT, FAILED)이 남은 입금 주소, 그리고 수탁 지갑이다. 주소별 기대 잔액은 고정 블록까지 ORPHANED가 아닌 DEPOSIT 전송 합 − 고정 블록까지 ORPHANED가 아닌 SWEEP 전송 합 + 그 주소에 이미 등록한 미감지 입금 합이다. 온체인 잔액이 기대 잔액보다 크면 차이를 미감지 입금으로 등록하고 SUSPENSE\_RECEIVED를 기록한다(CHN-04). 온체인 RPC는 트랜잭션 밖에서 호출하고, 200개 주소 단위로 결과를 기록한다.
-- 5번의 원장 잔액 비교(REC-06)는 입금 주소 잔액 합과 CUSTODY\_DEPOSIT, 수탁 지갑 잔액과 CUSTODY\_VAULT의 차이를 로그로 남긴다. 주소 단위로 원인을 특정할 수 없으므로 불일치로 등록하지 않는다.
+- 5번의 원장 잔액 비교(REC-06)는 입금 주소 잔액 합과 CUSTODY\_DEPOSIT, 수탁 지갑 잔액과 CUSTODY\_VAULT의 차이를 로그로 남긴다. 원장은 컨펌 수를 채운 전송만 반영하므로, 이 비교에는 고정 블록보다 컨펌 수만큼 앞선 블록의 잔액을 쓴다. 입금 주소는 두 블록 사이에 수집한 전송이 있는 것만 앞선 블록으로 다시 조회하고, 나머지는 고정 블록의 잔액을 쓴다. 대사 도중에 확정된 전송이 있으면 차이가 날 수 있다. 주소 단위로 원인을 특정할 수 없으므로 불일치로 등록하지 않는다.
 - 대상 건수는 각 스텝이 확인한 건수의 합이다. 이미 등록된 같은 원인의 불일치를 다시 만나면 새로 만들지 않고 불일치 건수와 금액에만 더한다. 그래서 같은 날을 다시 대사해도 같은 결과 요약이 나온다.
 
 #### dedup\_key 구성 규칙
@@ -534,20 +538,24 @@ UPDATE payment
 
 ### 10.3 운영 지표와 로그
 
-지표 6종을 관리 포트(8081)의 `/actuator/prometheus`로 노출하고, 수집기(Prometheus)와 대시보드(Grafana)로 본다(NFR-15, CHN-08).
+지표 9종을 관리 포트(8081)의 `/actuator/prometheus`로 노출하고, 수집기(Prometheus)와 대시보드(Grafana)로 본다(NFR-15, CHN-08).
 
 | 지표 | 이름 | 라벨 | 값 |
 | --- | --- | --- | --- |
 | API 응답 시간 | http\_server\_requests\_seconds | method, uri(경로 형식), status 등 | 요청별 처리 시간 분포. 대시보드는 p95를 쓴다 |
-| 체인 처리 지연 | stablepg\_chain\_scan\_lag\_blocks | 없음 | 최신 블록 − 스캔 커서 |
+| 체인 처리 지연 | stablepg\_chain\_scan\_lag\_blocks | 없음 | 최신 블록 − 스캔 커서. RPC가 끊기면 최신 블록을 읽지 못해 마지막 값에 머문다 |
+| 스캔 경과 시간 | stablepg\_chain\_scan\_age\_seconds | 없음 | 마지막으로 스캔에 성공한 뒤 지난 시간. RPC가 끊겨도 늘어난다 |
 | 컨슈머 적체 | stablepg\_consumer\_lag\_records | group, topic | 토픽 끝 오프셋 − 커밋 오프셋. 브로커에서 읽어 컨슈머가 멈춰도 보인다 |
 | Outbox 미발행 건수 | stablepg\_outbox\_unpublished\_events | 없음 | published\_at이 비어 있는 행 수 |
 | 배치 처리 시간 | stablepg\_batch\_last\_duration\_seconds | batch\_job | Job별 마지막 실행이 걸린 시간. 진행 중이면 지금까지 걸린 시간 |
 | 미해결 불일치 건수 | stablepg\_mismatch\_unresolved | type | 상태가 OPEN, INVESTIGATING인 불일치 수 |
+| 멈춘 출금 건수 | stablepg\_withdrawal\_stuck | status | 마지막 상태 변경 뒤 기준 시간(stablepg.metrics.withdrawal-stuck-minutes, 기본 10분)보다 오래 REQUESTED, SIGNED, SENT에 머문 출금 수. 전송 실패는 상태 변경으로 보지 않는다. 8.5의 7번 확인 대상과 잔액이 모자라 대기하는 출금을 알린다 |
+| 멈춘 배치 실행 건수 | stablepg\_batch\_stalled\_executions | batch\_job | 시작한 뒤 기준 시간(stablepg.metrics.batch-stalled-minutes, 기본 30분)보다 오래 STARTING, STARTED인 실행 수. 9.2의 멈춘 실행을 알린다 |
 
-- 컨슈머 적체, Outbox, 배치, 불일치 지표는 10초마다 갱신한다. 읽지 못하면 오래된 값을 남기지 않고 비운다.
+- 컨슈머 적체, Outbox, 배치, 불일치, 멈춘 출금 지표는 10초마다 갱신한다. 읽지 못하면 오래된 값을 남기지 않고 비운다.
 - 라벨에 결제 키, 가맹점 ID, 비밀값을 넣지 않는다.
 - 지표와 상태 확인 엔드포인트에는 인증이 없다. API 포트(8080)와 나눈 관리 포트에서만 응답하고, 관리 포트는 외부에 공개하지 않는다.
+- 출금 워커가 SIGNED 출금을 다시 보낼 때는 출금 ID, nonce, 해시를 INFO 로그로 남긴다(8.5의 4번).
 - 로그에는 추적 ID와 결제 키를 넣는다(NFR-16). 추적 ID는 API 요청과 스캐너·워커·배치의 실행마다 새로 만들고, 컨슈머는 이벤트의 eventId를 쓴다. 한 결제의 전체 경로는 결제 키로 찾는다.
 
 ## 11. 패키지 구조와 테스트 전략

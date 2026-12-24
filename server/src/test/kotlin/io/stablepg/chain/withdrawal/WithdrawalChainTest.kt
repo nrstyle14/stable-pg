@@ -1,5 +1,9 @@
 package io.stablepg.chain.withdrawal
 
+import io.micrometer.core.instrument.MeterRegistry
+import org.junit.jupiter.api.extension.ExtendWith
+import org.springframework.boot.test.system.CapturedOutput
+import org.springframework.boot.test.system.OutputCaptureExtension
 import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
@@ -22,10 +26,13 @@ import java.util.concurrent.atomic.AtomicLong
  * 원천은 정산 지급이다. 출금마다 CONFIRMED 정산 행과 SETTLEMENT_CONFIRMED 분개를 만들어 실제 정산 처리기가 완료·실패를 받게 한다.
  * 재기동은 워커를 새로 만들어 흉내 낸다.
  */
+@ExtendWith(OutputCaptureExtension::class)
 class WithdrawalChainTest : WithdrawalChainSupport() {
 
     @Autowired lateinit var ledger: LedgerService
     @Autowired lateinit var merchants: MerchantService
+    @Autowired internal lateinit var stuckMetric: WithdrawalStuckMetric
+    @Autowired lateinit var meters: MeterRegistry
     @Autowired lateinit var paymentDirectory: DepositAddressDirectory
 
     private var merchantId = 0L
@@ -37,7 +44,7 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
     }
 
     @Test
-    fun `TC-CHN-13 출금 전송 직후 상태 갱신 전에 종료하고 재기동하면 저장된 서명 트랜잭션을 그대로 다시 보내 온체인 출금 1건, 분개 1묶음`() {
+    fun `TC-CHN-13 출금 전송 직후 상태 갱신 전에 종료하고 재기동하면 저장된 서명 트랜잭션을 그대로 다시 보내 온체인 출금 1건, 분개 1묶음`(output: CapturedOutput) {
         fundVault(5_000_000)
         val startNonce = anvil.nonce(vault)
         val w = request(5_000_000)
@@ -54,6 +61,8 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         assertThat(restarted.runOnce().sent).isEqualTo(1)
         assertThat(withdrawalStore.rawTransaction(w.id)).isEqualTo(rawBefore)
         assertThat(withdrawalStore.find(w.id)!!.status).isEqualTo(WithdrawalStatus.SENT)
+        // 재전송을 로그로 남긴다.
+        assertThat(output.out).contains("서명한 출금 트랜잭션을 다시 보냅니다: withdrawalId=${w.id} nonce=$startNonce txHash=${signed.txHash}")
 
         anvil.mine(CONFIRMATIONS)
         catchUp()
@@ -213,6 +222,27 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         settleAll(worker)
         assertThat(withdrawalStore.find(w.id)!!.status).isEqualTo(WithdrawalStatus.CONFIRMED)
     }
+
+    @Test
+    fun `TC-NFR-14 전송이 계속 실패하는 SIGNED 출금도 멈춘 출금 지표에 잡힌다`() {
+        fundVault(1_000_000)
+        val w = request(1_000_000)
+        assertThat(newWorker(unreachable()).runOnce().signed).isEqualTo(1)
+        // 서명한 지 11분(기준 10분)이 지났고, 그 뒤로도 전송이 실패한다.
+        jdbc.update("UPDATE withdrawal SET updated_at = updated_at - INTERVAL 11 MINUTE WHERE id = ?", w.id)
+        val attemptBefore = attempt(w.id)
+        assertThat(newWorker(unreachable()).runOnce().sent).isZero()
+        assertThat(attempt(w.id)).isEqualTo(attemptBefore + 1)
+
+        stuckMetric.refresh()
+        assertThat(meters.get(WithdrawalStuckMetric.METRIC).tag("status", "SIGNED").gauge().value()).isEqualTo(1.0)
+
+        settleAll(newWorker())
+        stuckMetric.refresh()
+        assertThat(meters.get(WithdrawalStuckMetric.METRIC).tag("status", "SIGNED").gauge().value()).isZero()
+    }
+
+    private fun attempt(id: Long): Int = jdbc.queryForObject("SELECT attempt FROM withdrawal WHERE id = ?", Int::class.java, id)!!
 
     @Test
     fun `같은 원천의 출금을 다시 요청하면 새로 만들지 않고 기존 출금을 돌려주고, 처리기가 없는 원천은 받지 않는다`() {

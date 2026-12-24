@@ -20,6 +20,7 @@ object Settings {
         "REFUND_APPROVAL_COUNT" to "5",
         "REFUND_APPROVAL_WINDOW_MINUTES" to "60",
         "WEBHOOK_ALLOW_INTERNAL_URL" to "false",
+        "SETTLEMENT_AUTO_HOLD" to "false",
     )
 
     /**

@@ -126,6 +126,7 @@ erDiagram
         INT log_index
         BIGINT block_number
         CHAR(66) block_hash
+        DATETIME(6) block_timestamp
         CHAR(42) from_address
         CHAR(42) to_address
         DECIMAL(38) amount
@@ -162,6 +163,7 @@ erDiagram
         BIGINT block_number PK
         CHAR(66) block_hash
         CHAR(66) parent_hash
+        DATETIME(6) block_timestamp
     }
     scan_cursor {
         BIGINT chain_id PK
@@ -520,6 +522,7 @@ CREATE TABLE chain_transfer (
   log_index     INT NOT NULL,
   block_number  BIGINT NOT NULL,
   block_hash    CHAR(66) NOT NULL,
+  block_timestamp DATETIME(6),                   -- 블록 시각. 지연 입금 판정(설계 8.6). 컬럼 추가 전 행은 NULL
   from_address  CHAR(42) NOT NULL,
   to_address    CHAR(42) NOT NULL,
   amount        DECIMAL(38,0) NOT NULL,
@@ -568,7 +571,8 @@ CREATE TABLE withdrawal (
 CREATE TABLE scanned_block (              -- 리오그 탐지용, 최근 구간만 보관
   block_number  BIGINT PRIMARY KEY,
   block_hash    CHAR(66) NOT NULL,
-  parent_hash   CHAR(66) NOT NULL
+  parent_hash   CHAR(66) NOT NULL,
+  block_timestamp DATETIME(6)                    -- 블록 시각. 만료 기준 시각(설계 9.3). 컬럼 추가 전 행은 NULL
 );
 
 CREATE TABLE scan_cursor (

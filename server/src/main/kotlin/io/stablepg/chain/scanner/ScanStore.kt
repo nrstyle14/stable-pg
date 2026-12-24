@@ -27,6 +27,9 @@ internal class CursorMovedException(chainId: Long, expected: Long) :
     IllegalStateException("스캔 커서가 다른 실행에 의해 바뀌었습니다: chainId=$chainId expected=$expected")
 
 /** scan_cursor, scanned_block, chain_transfer 저장소. 스캐너 패키지 안에서만 쓴다. */
+/** 스캔 커서와 그 블록의 블록 시각. 블록 시각 컬럼을 넣기 전에 저장한 블록이면 blockTime이 null이다. */
+internal data class ScanProgress(val cursor: Long, val blockTime: Instant?)
+
 @Repository
 internal class ScanStore(private val jdbc: JdbcTemplate) {
 
@@ -57,24 +60,35 @@ internal class ScanStore(private val jdbc: JdbcTemplate) {
     }
 
     fun scannedBlock(number: Long): BlockHeader? = jdbc.query(
-        "SELECT block_number, block_hash, parent_hash FROM scanned_block WHERE block_number = ?",
-        { rs, _ -> BlockHeader(rs.getLong(1), rs.getString(2), rs.getString(3)) },
+        "$SELECT_BLOCK WHERE block_number = ?",
+        { rs, _ -> mapBlock(rs) },
         number,
+    ).firstOrNull()
+
+    /**
+     * 커서 블록의 블록 시각. 스캐너는 이 시각 이전의 블록을 모두 읽었다.
+     * 커서가 없으면 null이다.
+     */
+    fun progress(chainId: Long): ScanProgress? = jdbc.query(
+        "SELECT c.last_block_number, b.block_timestamp FROM scan_cursor c " +
+            "LEFT JOIN scanned_block b ON b.block_number = c.last_block_number WHERE c.chain_id = ?",
+        { rs, _ -> ScanProgress(rs.getLong(1), rs.getTimestamp(2)?.toLocalDateTime()?.toInstant(ZoneOffset.UTC)) },
+        chainId,
     ).firstOrNull()
 
     /** 커서 이하의 저장된 블록을 번호 내림차순으로. 리오그 공통 블록 탐색용. */
     fun scannedBlocksDescending(upTo: Long): List<BlockHeader> = jdbc.query(
-        "SELECT block_number, block_hash, parent_hash FROM scanned_block WHERE block_number <= ? ORDER BY block_number DESC",
-        { rs, _ -> BlockHeader(rs.getLong(1), rs.getString(2), rs.getString(3)) },
+        "$SELECT_BLOCK WHERE block_number <= ? ORDER BY block_number DESC",
+        { rs, _ -> mapBlock(rs) },
         upTo,
     )
 
     fun saveBlocks(blocks: List<BlockHeader>) {
         if (blocks.isEmpty()) return
         jdbc.batchUpdate(
-            "INSERT INTO scanned_block (block_number, block_hash, parent_hash) VALUES (?, ?, ?) " +
-                "ON DUPLICATE KEY UPDATE block_hash = VALUES(block_hash), parent_hash = VALUES(parent_hash)",
-            blocks.map { arrayOf<Any>(it.number, it.hash, it.parentHash) },
+            "INSERT INTO scanned_block (block_number, block_hash, parent_hash, block_timestamp) VALUES (?, ?, ?, ?) " +
+                "ON DUPLICATE KEY UPDATE block_hash = VALUES(block_hash), parent_hash = VALUES(parent_hash), block_timestamp = VALUES(block_timestamp)",
+            blocks.map { arrayOf<Any?>(it.number, it.hash, it.parentHash, it.timestamp?.let(::utc)) },
         )
     }
 
@@ -83,11 +97,11 @@ internal class ScanStore(private val jdbc: JdbcTemplate) {
     fun deleteBlocksBelow(number: Long): Int = jdbc.update("DELETE FROM scanned_block WHERE block_number < ?", number)
 
     /** 새 전송을 넣고 id를 돌려준다. (tx_hash, log_index)가 이미 있으면 null. */
-    fun insertTransfer(log: TransferLog, direction: TransferDirection, now: Instant): Long? = try {
+    fun insertTransfer(log: TransferLog, direction: TransferDirection, blockTime: Instant, now: Instant): Long? = try {
         jdbc.update(
-            "INSERT INTO chain_transfer (tx_hash, log_index, block_number, block_hash, from_address, to_address, amount, direction, status, created_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            log.txHash, log.logIndex, log.blockNumber, log.blockHash, log.from, log.to,
+            "INSERT INTO chain_transfer (tx_hash, log_index, block_number, block_hash, block_timestamp, from_address, to_address, amount, direction, status, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            log.txHash, log.logIndex, log.blockNumber, log.blockHash, utc(blockTime), log.from, log.to,
             log.amount.toBigDecimal(), direction.name, TransferStatus.DETECTED.name, utc(now),
         )
         jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long::class.java)
@@ -102,9 +116,9 @@ internal class ScanStore(private val jdbc: JdbcTemplate) {
     ).firstOrNull()
 
     /** ORPHANED 행을 새 블록 정보로 DETECTED로 되살린다. 상태가 바뀌었으면 true. */
-    fun reviveOrphan(id: Long, blockNumber: Long, blockHash: String): Boolean = jdbc.update(
-        "UPDATE chain_transfer SET status = ?, block_number = ?, block_hash = ? WHERE id = ? AND status = ?",
-        TransferStatus.DETECTED.name, blockNumber, blockHash, id, TransferStatus.ORPHANED.name,
+    fun reviveOrphan(id: Long, blockNumber: Long, blockHash: String, blockTime: Instant): Boolean = jdbc.update(
+        "UPDATE chain_transfer SET status = ?, block_number = ?, block_hash = ?, block_timestamp = ? WHERE id = ? AND status = ?",
+        TransferStatus.DETECTED.name, blockNumber, blockHash, utc(blockTime), id, TransferStatus.ORPHANED.name,
     ) == 1
 
     /**
@@ -144,10 +158,15 @@ internal class ScanStore(private val jdbc: JdbcTemplate) {
         status = TransferStatus.valueOf(rs.getString("status")),
     )
 
+    private fun mapBlock(rs: java.sql.ResultSet) = BlockHeader(
+        rs.getLong(1), rs.getString(2), rs.getString(3), rs.getTimestamp(4)?.toLocalDateTime()?.toInstant(ZoneOffset.UTC),
+    )
+
     private fun utc(now: Instant) = LocalDateTime.ofInstant(now, ZoneOffset.UTC)
 
     companion object {
         private val LIVE = TransferStatus.entries - TransferStatus.ORPHANED
+        private const val SELECT_BLOCK = "SELECT block_number, block_hash, parent_hash, block_timestamp FROM scanned_block"
         private const val SELECT_TRANSFER =
             "SELECT id, tx_hash, log_index, block_number, block_hash, from_address, to_address, amount, direction, status FROM chain_transfer"
     }

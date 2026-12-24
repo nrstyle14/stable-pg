@@ -88,7 +88,7 @@ class StatAggregatorChainTest : WithdrawalChainSupport() {
 
         val before = anvil.blockNumber()
         anvil.revert(snapshot)
-        anvil.shiftNextBlockTime(3_000)
+        anvil.changeMiner()
         anvil.mine((before - anvil.blockNumber()).toInt() + 2)
         process()
 

@@ -12,11 +12,12 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-/** 블록 헤더 중 스캐너가 쓰는 값. 해시는 소문자다. */
-data class BlockHeader(val number: Long, val hash: String, val parentHash: String)
+/** 블록 헤더 중 스캐너가 쓰는 값. 해시는 소문자다. timestamp는 블록 시각이며, 블록 시각 컬럼을 넣기 전에 저장한 블록은 null이다. */
+data class BlockHeader(val number: Long, val hash: String, val parentHash: String, val timestamp: Instant?)
 
 /** ERC-20 Transfer 로그. 주소와 해시는 소문자다. */
 data class TransferLog(
@@ -137,6 +138,7 @@ class JsonRpcChainClient(
             number = hexToLong(result["number"].asText()),
             hash = result["hash"].asText().lowercase(),
             parentHash = result["parentHash"].asText().lowercase(),
+            timestamp = Instant.ofEpochSecond(hexToLong(result["timestamp"].asText())),
         )
     }
 

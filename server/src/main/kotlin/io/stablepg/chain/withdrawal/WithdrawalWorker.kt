@@ -64,7 +64,11 @@ class WithdrawalWorker internal constructor(
             }
         }
         var sent = 0
-        for (w in store.findByStatus(WithdrawalStatus.SIGNED, BATCH)) if (isolated(w, "재전송") { broadcast(w) } == true) sent++
+        for (w in store.findByStatus(WithdrawalStatus.SIGNED, BATCH)) {
+            // 서명을 저장한 뒤 보내지 못했거나 보낸 표시를 하지 못한 출금이다(설계 8.5의 4번). 같은 서명 트랜잭션을 그대로 다시 보낸다.
+            log.info("서명한 출금 트랜잭션을 다시 보냅니다: withdrawalId={} nonce={} txHash={}", w.id, w.nonce, w.txHash)
+            if (isolated(w, "재전송") { broadcast(w) } == true) sent++
+        }
         val (signed, signedAndSent, waiting) = signRequested()
         return WithdrawalRunResult(signed, sent + signedAndSent, confirmed, failed, waiting)
     }

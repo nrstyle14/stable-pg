@@ -21,9 +21,14 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import java.math.BigInteger
 import java.net.InetSocketAddress
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class RpcFailoverIntegrationTest : ChainTestSupport() {
 
@@ -87,6 +92,38 @@ class RpcFailoverIntegrationTest : ChainTestSupport() {
         assertThatThrownBy { client.blockNumber() }.isInstanceOf(ChainRpcException::class.java)
         assertThat(hitsA.get() + hitsB.get()).isEqualTo(6)
         assertThat(hitsA.get()).isEqualTo(3)
+    }
+
+    @Test
+    fun `TC-NFR-07 RPC가 모두 끊기면 블록 지연은 멈춰도 스캔 경과 시간 지표는 계속 늘어난다`() {
+        val now = AtomicReference(Instant.parse("2026-12-22T00:00:00Z"))
+        val ticking = object : Clock() {
+            override fun getZone(): ZoneId = ZoneOffset.UTC
+            override fun withZone(zone: ZoneId?): Clock = this
+            override fun instant(): Instant = now.get()
+        }
+        val registry = SimpleMeterRegistry()
+        val down = JsonRpcChainClient(listOf(stub(AtomicInteger(), 503, "{}"), stub(AtomicInteger(), 503, "{}")), mapper, fastPolicy)
+        val live = JsonRpcChainClient(listOf(anvil.rpcUrl), mapper, fastPolicy)
+        val monitor = ScanLagMonitor(registry, down, store, properties, ticking)
+        val age = { registry.get(ScanLagMonitor.AGE_METRIC).gauge().value() }
+        assertThat(age()).isNaN()
+
+        catchUp(BlockScanner(live, store, addresses, sweeps, events, monitor, properties, ticking, transactionManager))
+        assertThat(age()).isZero()
+        val lagBefore = monitor.lagBlocks()
+
+        val blocked = BlockScanner(down, store, addresses, sweeps, events, monitor, properties, ticking, transactionManager)
+        anvil.mine(3)
+        now.set(now.get().plusSeconds(90))
+        assertThatThrownBy { blocked.scanOnce() }.isInstanceOf(ChainRpcException::class.java)
+        assertThatThrownBy { monitor.refresh() }.isInstanceOf(ChainRpcException::class.java)
+
+        assertThat(monitor.lagBlocks()).isEqualTo(lagBefore)
+        assertThat(age()).isEqualTo(90.0)
+
+        catchUp(BlockScanner(live, store, addresses, sweeps, events, monitor, properties, ticking, transactionManager))
+        assertThat(age()).isZero()
     }
 
     private fun catchUp(scanner: BlockScanner) {

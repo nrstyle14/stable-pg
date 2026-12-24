@@ -61,7 +61,10 @@ class BlockScanner internal constructor(
     private val vault get() = properties.vault.normalizedAddress
     private val token get() = properties.token.normalizedAddress
 
-    fun scanOnce(): ScanOutcome {
+    /** 한 번 스캔한다. 노드에서 끝까지 읽었으면(다시 시도가 아니면) 스캔 성공 시각을 지표에 남긴다. */
+    fun scanOnce(): ScanOutcome = scan().also { if (it !is ScanOutcome.Retry) lag.markScanned(now()) }
+
+    private fun scan(): ScanOutcome {
         val head = rpc.blockNumber()
         val cursor = store.cursor(chainId) ?: return initialize(head)
         lag.observe(head, cursor)
@@ -83,6 +86,7 @@ class BlockScanner internal constructor(
         }
 
         val hashes = headers.associate { it.number to it.hash }
+        val blockTimes = headers.associate { it.number to checkNotNull(it.timestamp) { "블록 ${it.number} 의 블록 시각이 없습니다" } }
         val logs = rpc.transferLogs(token, cursor + 1, toBlock).sortedWith(compareBy({ it.blockNumber }, { it.logIndex }))
         logs.firstOrNull { it.removed || hashes[it.blockNumber] != it.blockHash }?.let {
             return ScanOutcome.Retry("로그의 블록 해시가 헤더와 다릅니다: block=${it.blockNumber}")
@@ -97,7 +101,7 @@ class BlockScanner internal constructor(
         val stored = tx.execute {
             val now = now()
             store.moveCursor(chainId, cursor, toBlock, now)
-            val count = classified.count { (l, direction) -> LogContext.payment(paymentKeys[partitionKeyOf(direction, l.from, l.to)]) { storeTransfer(l, direction, now) } }
+            val count = classified.count { (l, direction) -> LogContext.payment(paymentKeys[partitionKeyOf(direction, l.from, l.to)]) { storeTransfer(l, direction, blockTimes.getValue(l.blockNumber), now) } }
             store.saveBlocks(headers)
             store.deleteBlocksBelow(toBlock - BLOCK_RETENTION)
             count
@@ -117,9 +121,9 @@ class BlockScanner internal constructor(
         return ScanOutcome.Initialized(head)
     }
 
-    /** 전송 하나를 저장하고 transfer.detected를 기록한다. 이미 있으면 건너뛴다. ORPHANED였던 같은 로그는 되살린다. */
-    private fun storeTransfer(l: TransferLog, direction: TransferDirection, now: Instant): Boolean {
-        val id = store.insertTransfer(l, direction, now)
+    /** 전송 하나를 블록 시각과 함께 저장하고 transfer.detected를 기록한다. 이미 있으면 건너뛴다. ORPHANED였던 같은 로그는 되살린다. */
+    private fun storeTransfer(l: TransferLog, direction: TransferDirection, blockTime: Instant, now: Instant): Boolean {
+        val id = store.insertTransfer(l, direction, blockTime, now)
         if (id != null) {
             record(EventType.TRANSFER_DETECTED, id, l.txHash, l.logIndex, l.blockNumber, l.blockHash, l.from, l.to, l.amount, direction)
             return true
@@ -127,7 +131,7 @@ class BlockScanner internal constructor(
         val existing = store.lockTransfer(l.txHash, l.logIndex) ?: return false
         if (existing.status != TransferStatus.ORPHANED) return false
         existing.status.transitionTo(TransferStatus.DETECTED)
-        if (!store.reviveOrphan(existing.id, l.blockNumber, l.blockHash)) return false
+        if (!store.reviveOrphan(existing.id, l.blockNumber, l.blockHash, blockTime)) return false
         log.info("리오그로 무효화된 전송이 새 블록에 다시 포함되었습니다: id={} tx={} block={}", existing.id, l.txHash, l.blockNumber)
         record(EventType.TRANSFER_DETECTED, existing.id, l.txHash, l.logIndex, l.blockNumber, l.blockHash, existing.from, existing.to, existing.amount, existing.direction)
         return true

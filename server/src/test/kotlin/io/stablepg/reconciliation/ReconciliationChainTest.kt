@@ -8,6 +8,7 @@ import io.stablepg.common.Ulid
 import io.stablepg.event.OutboxRelay
 import io.stablepg.event.Topics
 import io.stablepg.ledger.LedgerAccount
+import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.MerchantView
 import io.stablepg.merchant.NewMerchant
@@ -23,8 +24,11 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.batch.core.BatchStatus
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.system.CapturedOutput
+import org.springframework.boot.test.system.OutputCaptureExtension
 import org.web3j.crypto.Hash
 import org.web3j.utils.Numeric
 import java.math.BigInteger
@@ -36,11 +40,13 @@ import java.time.LocalDate
  * 입금은 스캐너 → outbox → Kafka → payment-matcher 실제 경로로 처리하고, 끝난 뒤 이 테스트의 결제와 전송 시각을 새 기준일로 옮겨 대사한다.
  * 실시간 등록을 건너뛰는 경우는 [ReconFaults.skipRealtime]으로 만든다.
  */
+@ExtendWith(OutputCaptureExtension::class)
 class ReconciliationChainTest : WithdrawalChainSupport() {
 
     @Autowired lateinit var launcher: BatchJobLauncher
     @Autowired lateinit var recon: ReconService
     @Autowired lateinit var mismatches: MismatchService
+    @Autowired lateinit var ledger: LedgerService
     @Autowired lateinit var resolution: MismatchResolutionService
     @Autowired lateinit var merchants: MerchantService
     @Autowired lateinit var sweepWorker: SweepWorker
@@ -289,6 +295,52 @@ class ReconciliationChainTest : WithdrawalChainSupport() {
     }
 
     @Test
+    fun `TC-REC-14 컨펌을 기다리는 수집은 합계 비교에서 수집 전 잔액으로 센다`(output: CapturedOutput) {
+        val p = newPayment(20_000_000)
+        deposit(p, 20_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(status(p)).isEqualTo("APPROVED")
+        val vaultBefore = anvil.tokenBalance(token, vault)
+        val sweepLedgerBefore = ledger.balance(LedgerAccount.CUSTODY_VAULT)
+        // 수집이 블록에 들어갔고 스캐너도 읽었지만 컨펌 수를 채우지 못했다. SWEEP_CONFIRMED는 아직 없다.
+        assertThat(sweepWorker.runOnce().sent).isEqualTo(1)
+        process()
+        assertThat(jdbc.queryForObject("SELECT status FROM sweep WHERE payment_id = ?", String::class.java, p.id)).isEqualTo("SENT")
+        assertThat(ledger.balance(LedgerAccount.CUSTODY_VAULT)).isEqualTo(sweepLedgerBefore)
+        assertThat(anvil.tokenBalance(token, p.depositAddress)).isZero()
+        val pinned = jdbc.queryForObject("SELECT last_block_number FROM scan_cursor", Long::class.java)!!
+        val date = moveToFreshDate(listOf(p))
+        itemize(p)
+
+        val run = reconcile(date)
+
+        // 계정 전체 잔액에는 다른 테스트의 분개가 섞여 일치 여부는 볼 수 없다. 비교에 쓴 온체인 쪽 값을 확인한다.
+        assertThat(runMismatches(run.id)).isEmpty()
+        val compared = output.out.lines().last { "수탁 자산 잔액이 원장" in it }
+        assertThat(compared).contains("block=${pinned - CONFIRMATIONS} ")
+        assertThat(compared).containsPattern("(입금주소합|deposit)=20000000 ")
+        assertThat(compared).containsPattern("(수탁지갑|vault)=$vaultBefore( |$)")
+        anvil.mine(CONFIRMATIONS)
+        process()
+    }
+
+    @Test
+    fun `TC-REC-14 고정 블록 직전에 생긴 미감지 입금은 등록한 금액 그대로 합계에 든다`(output: CapturedOutput) {
+        val p = newPayment(9_000_000)
+        // 스캐너가 읽지 못한 입금이 고정 블록에 있다. 대사가 등록하며 원장에도 넣으므로 합계에서도 빼지 않는다.
+        catchUp()
+        deposit(p, 9_000_000)
+        skipScannerTo(anvil.rpc("eth_blockNumber").asText().removePrefix("0x").toLong(16))
+        val date = moveToFreshDate(listOf(p))
+
+        val run = reconcile(date)
+
+        assertThat(runMismatches(run.id).single().type).isEqualTo(MismatchType.UNDETECTED_DEPOSIT)
+        assertThat(output.out.lines().last { "수탁 자산 잔액이 원장" in it }).containsPattern("(입금주소합|deposit)=9000000 ")
+    }
+
+    @Test
     fun `잔액 확인은 고정 블록 뒤에 확정된 수집을 빼지 않는다`() {
         val p = newPayment(20_000_000)
         deposit(p, 20_000_000)
@@ -398,7 +450,7 @@ class ReconciliationChainTest : WithdrawalChainSupport() {
     }
 
     /**
-     * 이 테스트의 결제와 전송 시각을 같은 차이만큼 옮겨 새 기준일 정오(KST) 무렵으로 만든다. 만료 시각과의 앞뒤는 그대로다.
+     * 이 테스트의 결제와 전송 시각(감지 시각과 블록 시각)을 같은 차이만큼 옮겨 새 기준일 정오(KST) 무렵으로 만든다. 만료 시각과의 앞뒤는 그대로다.
      * 오늘은 기준일로 쓸 수 없고(지난 날만 허용), 다른 테스트와 날짜가 겹치지 않게 한다.
      */
     private fun moveToFreshDate(ps: List<PaymentSnapshot>, transferIds: List<Long> = emptyList()): LocalDate {
@@ -413,9 +465,17 @@ class ReconciliationChainTest : WithdrawalChainSupport() {
                 """.trimIndent(),
                 delta, delta, delta, delta, p.id,
             )
-            jdbc.update("UPDATE chain_transfer SET created_at = TIMESTAMPADD(SECOND, ?, created_at) WHERE to_address = ?", delta, p.depositAddress)
+            jdbc.update(
+                "UPDATE chain_transfer SET created_at = TIMESTAMPADD(SECOND, ?, created_at), block_timestamp = TIMESTAMPADD(SECOND, ?, block_timestamp) WHERE to_address = ?",
+                delta, delta, p.depositAddress,
+            )
         }
-        transferIds.forEach { jdbc.update("UPDATE chain_transfer SET created_at = TIMESTAMPADD(SECOND, ?, created_at) WHERE id = ?", delta, it) }
+        transferIds.forEach {
+            jdbc.update(
+                "UPDATE chain_transfer SET created_at = TIMESTAMPADD(SECOND, ?, created_at), block_timestamp = TIMESTAMPADD(SECOND, ?, block_timestamp) WHERE id = ?",
+                delta, delta, it,
+            )
+        }
         return date
     }
 

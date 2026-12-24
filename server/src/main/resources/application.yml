@@ -96,6 +96,9 @@ stablepg:
   webhook:
     # true면 http와 내부 주소로도 웹훅을 보낸다. 로컬 개발과 테스트에서만 켠다.
     allow-internal-url: ${WEBHOOK_ALLOW_INTERNAL_URL}
+  settlement:
+    # true면 미해결 불일치가 생긴 가맹점의 정산 보류 플래그를 켠다(STL-09). 해제는 승인 절차를 거친다.
+    auto-hold: ${SETTLEMENT_AUTO_HOLD}
   signing:
     secret-kek: ${SIGNING_SECRET_KEK}
   admin:
@@ -117,3 +120,8 @@ stablepg:
     stat-partitions: 4
     # sampleDataJob의 파티션 수(거래 번호 범위로 나눈다)
     sample-partitions: 4
+  metrics:
+    # 이 시간보다 오래 REQUESTED·SIGNED·SENT에 머문 출금을 멈춘 출금으로 센다(설계 8.5의 7번, 10.3).
+    withdrawal-stuck-minutes: 10
+    # 이 시간보다 오래 진행 중(STARTING·STARTED)인 배치 실행을 멈춘 실행으로 센다(설계 9.2, 10.3). 정산 목표 10분(NFR-08)의 세 배다.
+    batch-stalled-minutes: 30

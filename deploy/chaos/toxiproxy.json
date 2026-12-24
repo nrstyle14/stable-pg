@@ -1,0 +1,5 @@
+[
+  {"name": "rpc", "listen": "0.0.0.0:28545", "upstream": "anvil:8545", "enabled": true},
+  {"name": "rpc-fallback", "listen": "0.0.0.0:28546", "upstream": "anvil:8545", "enabled": true},
+  {"name": "mysql", "listen": "0.0.0.0:23306", "upstream": "mysql:3306", "enabled": true}
+]

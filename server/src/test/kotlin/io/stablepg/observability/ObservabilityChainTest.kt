@@ -228,6 +228,50 @@ class ObservabilityChainTest : WithdrawalChainSupport() {
     }
 
     @Test
+    fun `TC-NFR-14 오래 확정되지 않은 출금과 오래 진행 중인 배치 실행을 지표로 센다`() {
+        schedules.expirePayments()
+        refreshMetrics()
+        val before = samples()
+        val stuckSigned = """stablepg_withdrawal_stuck{status="SIGNED"}"""
+        val stuckRequested = """stablepg_withdrawal_stuck{status="REQUESTED"}"""
+        val stuckSent = """stablepg_withdrawal_stuck{status="SENT"}"""
+        val stalled = """stablepg_batch_stalled_executions{batch_job="paymentExpireJob"}"""
+
+        // 기준(10분)보다 오래 SIGNED, REQUESTED에 머문 출금 1건씩과 방금 SENT가 된 출금 1건.
+        val sourceId = System.nanoTime()
+        jdbc.update(
+            "INSERT INTO withdrawal (source_type, source_id, to_address, amount, status, attempt, created_at, updated_at) VALUES " +
+                "('REFUND', ?, ?, 1, 'SIGNED', 0, UTC_TIMESTAMP(6) - INTERVAL 11 MINUTE, UTC_TIMESTAMP(6) - INTERVAL 11 MINUTE), " +
+                "('REFUND', ?, ?, 1, 'SENT', 1, UTC_TIMESTAMP(6) - INTERVAL 11 MINUTE, UTC_TIMESTAMP(6)), " +
+                "('REFUND', ?, ?, 1, 'REQUESTED', 0, UTC_TIMESTAMP(6) - INTERVAL 11 MINUTE, UTC_TIMESTAMP(6) - INTERVAL 11 MINUTE)",
+            sourceId, randomAddress(), sourceId + 1, randomAddress(), sourceId + 2, randomAddress(),
+        )
+        // 마지막 만료 Job 실행을 31분 전에 시작해 아직 진행 중인 것으로 바꾼다(프로세스가 실행 중에 죽은 것과 같은 상태).
+        val executionId = jdbc.queryForObject("SELECT MAX(JOB_EXECUTION_ID) FROM BATCH_JOB_EXECUTION e JOIN BATCH_JOB_INSTANCE i USING (JOB_INSTANCE_ID) WHERE i.JOB_NAME = 'paymentExpireJob'", Long::class.java)!!
+        val original = jdbc.queryForMap("SELECT STATUS, START_TIME, END_TIME FROM BATCH_JOB_EXECUTION WHERE JOB_EXECUTION_ID = ?", executionId)
+        jdbc.update("UPDATE BATCH_JOB_EXECUTION SET STATUS = 'STARTED', START_TIME = NOW(6) - INTERVAL 31 MINUTE, END_TIME = NULL WHERE JOB_EXECUTION_ID = ?", executionId)
+        try {
+            refreshMetrics()
+            val after = samples()
+            assertThat(after.getValue(stuckSigned) - before.getValue(stuckSigned)).isEqualTo(1.0)
+            assertThat(after.getValue(stuckRequested) - before.getValue(stuckRequested)).isEqualTo(1.0)
+            assertThat(after.getValue(stuckSent)).isEqualTo(before.getValue(stuckSent))
+            assertThat(after.getValue(stalled) - before.getValue(stalled)).isEqualTo(1.0)
+        } finally {
+            jdbc.update(
+                "UPDATE BATCH_JOB_EXECUTION SET STATUS = ?, START_TIME = ?, END_TIME = ? WHERE JOB_EXECUTION_ID = ?",
+                original["STATUS"], original["START_TIME"], original["END_TIME"], executionId,
+            )
+            jdbc.update("DELETE FROM withdrawal WHERE source_type = 'REFUND' AND source_id IN (?, ?, ?)", sourceId, sourceId + 1, sourceId + 2)
+        }
+
+        refreshMetrics()
+        val settled = samples()
+        assertThat(settled.getValue(stuckSigned)).isEqualTo(before.getValue(stuckSigned))
+        assertThat(settled.getValue(stalled)).isEqualTo(before.getValue(stalled))
+    }
+
+    @Test
     fun `TC-NFR-14 지표를 읽지 못하면 오래된 값을 남기지 않는다`() {
         refreshMetrics()
         assertThat(samples()).containsKey(LAG)
@@ -238,6 +282,9 @@ class ObservabilityChainTest : WithdrawalChainSupport() {
         assertThat(cleared.getValue("stablepg_outbox_unpublished_events")).isNaN()
         assertThat(cleared.getValue("""stablepg_mismatch_unresolved{type="OVERPAYMENT"}""")).isNaN()
         assertThat(cleared.getValue("""stablepg_batch_last_duration_seconds{batch_job="paymentExpireJob"}""")).isNaN()
+        assertThat(cleared.getValue("""stablepg_withdrawal_stuck{status="REQUESTED"}""")).isNaN()
+        assertThat(cleared.getValue("""stablepg_withdrawal_stuck{status="SIGNED"}""")).isNaN()
+        assertThat(cleared.getValue("""stablepg_batch_stalled_executions{batch_job="paymentExpireJob"}""")).isNaN()
     }
 
     @Test

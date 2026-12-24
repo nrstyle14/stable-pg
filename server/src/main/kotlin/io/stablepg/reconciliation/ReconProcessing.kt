@@ -109,6 +109,9 @@ interface ReconProcessing {
     /** 6. settlementCoverageStep */
     fun checkSettlementCoverage(runId: Long, approvals: List<SettlementPayment>)
 
+    /** 주소 가운데 fromBlock 뒤, toBlock 이하 블록에 수집한 입금이나 수집 전송이 있는 주소. REC-06 비교에서 잔액을 fromBlock으로 다시 읽을 주소다. */
+    fun movedAddresses(addresses: List<String>, fromBlock: Long, toBlock: Long): Set<String>
+
     /** REC-06 비교에 쓰는 원장 잔액. */
     fun custodyBalances(): Pair<BigInteger, BigInteger>
 }
@@ -173,7 +176,8 @@ internal class DefaultReconProcessing(
     /**
      * 실시간 매칭(설계 8.2, payment-matcher)과 같은 규칙으로 판정한다. 같은 전송의 불일치가 이미 있으면 그대로 센다.
      * - 연결된 결제: 되돌리지 않은 PAYMENT_APPROVED가 있으면 일치. 요청 금액보다 많이 들어왔으면 초과분이 과다 입금이다. 승인 전이면 보류.
-     * - 연결되지 않은 입금: 승인·감지된 결제면 중복, 만료·취소됐거나 만료 시각 뒤에 들어왔으면 지연, 요청 금액보다 적으면 과소 입금.
+     * - 연결되지 않은 입금: 승인·감지된 결제면 중복, 만료·취소됐거나 블록 시각이 만료 시각과 같거나 늦으면 지연, 요청 금액보다 적으면 과소 입금.
+     *   블록 시각이 없는 이전 전송은 감지 시각으로 판단한다.
      *   요청 상태 결제에 요청 금액 이상이 들어왔는데 연결되지 않았으면 실시간 매칭이 아직 처리하지 않은 것으로 보고 보류한다.
      */
     private fun checkDeposit(t: ReconTransfer, p: ReconPayment?): Outcome {
@@ -188,7 +192,7 @@ internal class DefaultReconProcessing(
         }
         return when {
             p.status in SETTLED || p.status == PaymentStatus.DETECTED -> found(MismatchType.DUPLICATE_DEPOSIT, t, p, t.amount, suspense = true)
-            p.status == PaymentStatus.EXPIRED || p.status == PaymentStatus.CANCELED || !t.createdAt.isBefore(p.expiresAt) ->
+            p.status == PaymentStatus.EXPIRED || p.status == PaymentStatus.CANCELED || !(t.blockTimestamp ?: t.createdAt).isBefore(p.expiresAt) ->
                 found(MismatchType.LATE_DEPOSIT, t, p, t.amount, suspense = true)
             t.amount < p.amount -> found(MismatchType.UNDERPAYMENT, t, p, p.amount - t.amount, suspense = false)
             else -> Outcome.Pending
@@ -303,6 +307,14 @@ internal class DefaultReconProcessing(
                 }
             }
         })
+    }
+
+    override fun movedAddresses(addresses: List<String>, fromBlock: Long, toBlock: Long): Set<String> {
+        val depositsBefore = chain.depositTotals(addresses, fromBlock)
+        val depositsAfter = chain.depositTotals(addresses, toBlock)
+        val sweptBefore = sweeps.sweptTotals(addresses, fromBlock)
+        val sweptAfter = sweeps.sweptTotals(addresses, toBlock)
+        return addresses.filter { depositsBefore[it] != depositsAfter[it] || sweptBefore[it] != sweptAfter[it] }.toSet()
     }
 
     override fun custodyBalances(): Pair<BigInteger, BigInteger> =

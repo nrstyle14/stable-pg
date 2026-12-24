@@ -2,7 +2,10 @@ package io.stablepg.payment
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.stablepg.chain.scanner.BlockScanner
+import io.stablepg.batch.PaymentExpireJobConfig
 import io.stablepg.chain.scanner.ScanOutcome
+import io.stablepg.chain.scanner.ScanStore
+import io.stablepg.common.config.StablePgProperties
 import io.stablepg.common.Ulid
 import io.stablepg.event.EventEnvelope
 import io.stablepg.event.EventType
@@ -33,6 +36,8 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.time.Duration
+import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneOffset
 
 /**
@@ -52,6 +57,9 @@ class PaymentMatcherChainTest : ChainTestSupport() {
     @Autowired lateinit var kafkaTemplate: KafkaTemplate<String, String>
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var transactionManager: PlatformTransactionManager
+    @Autowired lateinit var expiry: PaymentExpiryService
+    @Autowired internal lateinit var scanStore: ScanStore
+    @Autowired lateinit var properties: StablePgProperties
 
     private lateinit var merchant: MerchantView
 
@@ -166,6 +174,67 @@ class PaymentMatcherChainTest : ChainTestSupport() {
             assertThat(entryAmount("SUSPENSE_RECEIVED", "MISMATCH", m["id"] as Long, "SUSPENSE")).isEqualTo(BigInteger.valueOf(25_000_000))
             assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isZero()
         }
+    }
+
+    @Test
+    fun `TC-NFR-07 블록 시각이 만료 전인 입금은 만료 시각이 지난 뒤 처리해도 승인되고, 그 사이 만료 Job은 결제를 만료하지 않는다`() {
+        val p = newPayment(25_000_000)
+        val tx = deposit(p, 25_000_000)
+        catchUp()
+        val blockTime = transferBlockTime(tx)
+        val expiresAt = blockTime.plusSeconds(1)
+        setExpiresAt(p.id, expiresAt)
+        awaitPast(expiresAt)
+
+        // 스캐너는 입금 블록까지 읽었다. 만료 기준 시각은 그 블록 시각이라 아직 만료 대상이 아니다(설계 9.3).
+        val cutoff = PaymentExpireJobConfig.cutoff(Instant.now(), scanStore.progress(properties.chain.id)?.blockTime)
+        assertThat(cutoff).isEqualTo(blockTime)
+        assertThat(expiry.findExpired(cutoff, p.id - 1, 1).map { it.id }).doesNotContain(p.id)
+
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(mismatchCount(p.id)).isZero()
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isEqualTo(1)
+    }
+
+    @Test
+    fun `TC-NFR-07 블록 시각이 만료 시각과 같거나 늦은 입금은 결제가 아직 요청 상태여도 지연 입금으로 등록된다`() {
+        val p = newPayment(25_000_000)
+        setExpiresAt(p.id, Instant.now().minusSeconds(60))
+
+        val tx = deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+
+        assertThat(transferBlockTime(tx)).isAfter(Instant.now().minusSeconds(60))
+        assertThat(payment(p.id)["status"]).isEqualTo("REQUESTED")
+        val m = mismatches(p.id).single()
+        assertThat(m["type"]).isEqualTo("LATE_DEPOSIT")
+        assertThat(entryAmount("SUSPENSE_RECEIVED", "MISMATCH", m["id"] as Long, "SUSPENSE")).isEqualTo(BigInteger.valueOf(25_000_000))
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isZero()
+    }
+
+    @Test
+    fun `TC-NFR-07 매칭이 아직 처리하지 않은 만료 전 입금이 있으면 만료 Job이 결제를 만료하지 않는다`() {
+        val p = newPayment(25_000_000)
+        val tx = deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        catchUp()
+        val expiresAt = transferBlockTime(tx).plusSeconds(1)
+        setExpiresAt(p.id, expiresAt)
+        awaitPast(expiresAt)
+
+        // 컨슈머가 이벤트를 받기 전이다. 만료 시각은 지났고 스캔도 지났지만, 만료 전 입금이 매칭을 기다린다.
+        val target = expiry.findExpired(Instant.now(), p.id - 1, 1).single()
+        assertThat(target.id).isEqualTo(p.id)
+        assertThat(TransactionTemplate(transactionManager).execute { expiry.expire(target) }).isFalse()
+        assertThat(payment(p.id)["status"]).isEqualTo("REQUESTED")
+
+        process()
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(mismatchCount(p.id)).isZero()
     }
 
     @Test
@@ -298,7 +367,7 @@ class PaymentMatcherChainTest : ChainTestSupport() {
     private fun reorgFrom(snapshot: String) {
         val before = anvil.blockNumber()
         anvil.revert(snapshot)
-        anvil.shiftNextBlockTime(3_000)
+        anvil.changeMiner()
         anvil.mine((before - anvil.blockNumber()).toInt() + 2)
     }
 
@@ -326,6 +395,18 @@ class PaymentMatcherChainTest : ChainTestSupport() {
             }
             throw AssertionError("payment-matcher가 시간 안에 처리하지 못했습니다")
         }
+    }
+
+    private fun transferBlockTime(tx: String): Instant = jdbc.queryForObject(
+        "SELECT block_timestamp FROM chain_transfer WHERE tx_hash = ?", java.sql.Timestamp::class.java, tx,
+    )!!.toLocalDateTime().toInstant(ZoneOffset.UTC)
+
+    private fun setExpiresAt(paymentId: Long, at: Instant) {
+        jdbc.update("UPDATE payment SET expires_at = ? WHERE id = ?", LocalDateTime.ofInstant(at, ZoneOffset.UTC), paymentId)
+    }
+
+    private fun awaitPast(at: Instant) {
+        while (!Instant.now().isAfter(at)) Thread.sleep(100)
     }
 
     private fun jdbcTx(block: () -> Unit) = TransactionTemplate(transactionManager).executeWithoutResult { block() }

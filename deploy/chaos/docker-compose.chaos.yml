@@ -1,0 +1,33 @@
+# 장애 재현용 덧붙임(WP-22). deploy/docker-compose.yml 위에 겹쳐 쓴다. 로컬 전용이며 lib.sh가 띄우고 내린다.
+# - anvil: 로컬 EVM 노드. 실제 자금이 없는 체인이다.
+# - toxiproxy: 애플리케이션과 RPC·DB 사이에 두고 연결을 끊거나 늦춘다(장애 주입).
+# - app: 노드와 DB를 toxiproxy를 거쳐 붙이고, 컨슈머와 출금 워커를 끄고 켤 수 있게 한다.
+services:
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:v1.7.1
+    entrypoint: ["anvil", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:18545:8545"
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./chaos/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:8474:8474"
+    depends_on:
+      anvil:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+
+  app:
+    depends_on:
+      toxiproxy:
+        condition: service_started
+    environment:
+      # 컨슈머만 끄고 스캐너·릴레이는 그대로 둘 때 false로 띄운다.
+      STABLEPG_CONSUMERS_AUTO_STARTUP: ${CHAOS_CONSUMERS:-true}
+      # 정산 결과를 비교하는 동안 지급 출금이 상태를 바꾸지 않게 끌 때 false로 띄운다.
+      STABLEPG_WITHDRAWAL_WORKER_ENABLED: ${CHAOS_WITHDRAWAL_WORKER:-true}

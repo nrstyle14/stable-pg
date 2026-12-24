@@ -246,8 +246,9 @@ internal class WithdrawalStore(private val jdbc: JdbcTemplate, private val clock
 
     fun markSent(id: Long): Boolean = transition(id, WithdrawalStatus.SIGNED, WithdrawalStatus.SENT, "attempt = attempt + 1")
 
+    /** 전송 실패 한 번을 센다. updated_at은 상태가 바뀐 시각으로 남겨, 전송이 계속 실패하는 출금도 멈춘 출금 지표에 잡히게 한다. */
     fun countAttempt(id: Long) {
-        jdbc.update("UPDATE withdrawal SET attempt = attempt + 1, updated_at = ? WHERE id = ?", now(), id)
+        jdbc.update("UPDATE withdrawal SET attempt = attempt + 1 WHERE id = ?", id)
     }
 
     fun changeStatus(id: Long, from: WithdrawalStatus, to: WithdrawalStatus): Boolean = transition(id, from, to, null)

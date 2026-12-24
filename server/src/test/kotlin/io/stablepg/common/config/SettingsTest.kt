@@ -49,6 +49,7 @@ class SettingsTest {
         assertThat(env.getProperty("REFUND_APPROVAL_COUNT")).isEqualTo("5")
         assertThat(env.getProperty("REFUND_APPROVAL_WINDOW_MINUTES")).isEqualTo("60")
         assertThat(env.getProperty("WEBHOOK_ALLOW_INTERNAL_URL")).isEqualTo("false")
+        assertThat(env.getProperty("SETTLEMENT_AUTO_HOLD")).isEqualTo("false")
     }
 
     @Test

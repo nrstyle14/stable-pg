@@ -179,6 +179,12 @@ Docker와 JDK 21이 필요합니다. 현재는 애플리케이션 골격(상태 
    deploy/sample-data.sh 1000000 100 2026-01-10 2026-01-10
    ```
 
+9. (선택) 설계 10.2의 장애를 재현합니다. 각 스크립트는 로컬 EVM 노드와 toxiproxy를 더한 별도 compose 프로젝트를 띄우고, 장애를 넣고, 정산과 대사를 돌린 뒤 환경을 지웁니다. 2번에서 띄운 환경과 포트가 겹치므로 먼저 내립니다. 자세한 내용은 [deploy/chaos/README.md](deploy/chaos/README.md)에, 재현 기록은 [docs/postmortem/](docs/postmortem/README.md)에 있습니다.
+
+   ```bash
+   deploy/chaos/02-consumer-outage.sh
+   ```
+
 테스트는 `server/`에서 `./gradlew test`로 실행합니다. 통합 테스트는 Testcontainers로 MySQL을 띄우므로 Docker가 실행 중이어야 합니다. 백오피스 화면 테스트는 `npm --prefix admin-web test`로 실행합니다. 1단계 인수 테스트(QA 7.1의 케이스와 로컬 EVM 노드 종단 흐름)만 돌리려면 `./gradlew acceptanceTest`를 실행합니다. GIWA Sepolia에서 같은 흐름을 수동으로 확인하는 절차는 [docs/e2e-testnet.md](docs/e2e-testnet.md)에 있으며, 아직 실행하지 않았습니다.
 
 ## 저장소 구조

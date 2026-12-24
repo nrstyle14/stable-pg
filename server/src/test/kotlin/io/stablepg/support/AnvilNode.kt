@@ -51,14 +51,21 @@ class AnvilNode private constructor(private val container: GenericContainer<*>) 
 
     fun snapshot(): String = rpc("evm_snapshot").asText()
 
+    /**
+     * 스냅샷으로 되돌린다. anvil은 되돌릴 때 노드 시계도 스냅샷 블록의 시각으로 돌려, 이후 블록 시각이 실제 시각보다 뒤처진다.
+     * 블록 시각으로 지연 입금을 판정하므로(설계 8.6) 노드 시계를 실제 시각에 다시 맞춘다.
+     */
     fun revert(snapshotId: String) {
         check(rpc("evm_revert", snapshotId).asBoolean()) { "스냅샷 되돌리기 실패" }
+        rpc("anvil_setTime", System.currentTimeMillis() / 1000)
     }
 
-    /** 다음 블록의 시각을 바꿔, 같은 내용이어도 다른 해시의 블록이 만들어지게 한다. */
-    fun shiftNextBlockTime(seconds: Long) {
-        val latest = rpc("eth_getBlockByNumber", "latest", false)["timestamp"].asText()
-        rpc("evm_setNextBlockTimestamp", hex(hexToLong(latest) + seconds))
+    /**
+     * 블록 생성자 주소를 새로 바꿔, 같은 내용이어도 다른 해시의 블록이 만들어지게 한다. 리오그 재현용.
+     * 블록 시각을 앞당기는 방식은 노드 시각이 실제 시각보다 앞서 나가, 블록 시각으로 판정하는 지연 입금(설계 8.6)이 다른 테스트에서 어긋난다.
+     */
+    fun changeMiner() {
+        rpc("anvil_setCoinbase", "0x" + java.util.UUID.randomUUID().toString().replace("-", "").padEnd(40, '0'))
     }
 
     /** 서명 없이 이 주소로 트랜잭션을 보낼 수 있게 하고 가스비용 ETH를 넣는다. */

@@ -20,6 +20,8 @@ data class ReconTransfer(
     val status: TransferStatus,
     val paymentId: Long?,
     val blockNumber: Long,
+    /** 블록 시각. 블록 시각 컬럼을 넣기 전에 저장한 전송이면 null이다. */
+    val blockTimestamp: Instant?,
     val createdAt: Instant,
 )
 
@@ -89,6 +91,7 @@ internal class JdbcChainReconService(
         status = TransferStatus.valueOf(rs.getString("status")),
         paymentId = rs.getLong("payment_id").takeUnless { rs.wasNull() },
         blockNumber = rs.getLong("block_number"),
+        blockTimestamp = rs.getTimestamp("block_timestamp")?.toLocalDateTime()?.toInstant(ZoneOffset.UTC),
         createdAt = rs.getTimestamp("created_at").toLocalDateTime().toInstant(ZoneOffset.UTC),
     )
 
@@ -96,6 +99,6 @@ internal class JdbcChainReconService(
 
     companion object {
         private const val SELECT =
-            "SELECT id, tx_hash, from_address, to_address, amount, direction, status, payment_id, block_number, created_at FROM chain_transfer"
+            "SELECT id, tx_hash, from_address, to_address, amount, direction, status, payment_id, block_number, block_timestamp, created_at FROM chain_transfer"
     }
 }

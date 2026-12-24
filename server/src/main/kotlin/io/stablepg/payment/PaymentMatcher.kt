@@ -67,11 +67,11 @@ internal class DepositMatcher(
         Target(it.id!!, it.paymentKey, it.merchantId, it.orderNo, it.amount, it.feeAmount, it.status, it.expiresAt)
     }
 
-    /** transfer.detected: 요청 금액과 일치하고 만료 전이면 REQUESTED → DETECTED로 바꾸고 전송을 연결한다. */
+    /** transfer.detected: 요청 금액과 일치하고 블록 시각이 만료 전이면 REQUESTED → DETECTED로 바꾸고 전송을 연결한다. */
     @Transactional(propagation = Propagation.MANDATORY)
     fun onDetected(t: DepositTransfer) {
         val p = lock(t.toAddress) ?: return logNoPayment(t)
-        if (p.status != PaymentStatus.REQUESTED || t.amount != p.amount || isExpired(p)) return
+        if (p.status != PaymentStatus.REQUESTED || t.amount != p.amount || isLate(p, t)) return
         if (transfers.hasOtherMatchedTransfer(p.id, t.transferId)) return
         if (status.changeStatus(p.id, PaymentStatus.REQUESTED, PaymentStatus.DETECTED, "입금 감지 tx=${t.txHash}", Actor.System)) {
             transfers.linkPayment(t.transferId, p.id)
@@ -81,7 +81,7 @@ internal class DepositMatcher(
     /**
      * transfer.confirmed: 연결된 결제면 승인한다. 아니면 결제 상태로 판정한다.
      * - 승인됐거나 다른 입금으로 감지된 결제: 중복 입금
-     * - 만료·취소된 결제, 또는 만료 시각이 지난 요청 상태 결제: 지연 입금
+     * - 만료·취소된 결제, 또는 블록 시각이 만료 시각과 같거나 늦은 입금: 지연 입금
      * - 요청 상태 결제: 적으면 과소 입금, 같거나 많으면 요청 금액으로 승인하고 초과분은 과다 입금
      */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -94,7 +94,7 @@ internal class DepositMatcher(
         when {
             p.status in SETTLED || (p.status == PaymentStatus.DETECTED) ->
                 suspense(MismatchType.DUPLICATE_DEPOSIT, p, t, t.amount)
-            p.status == PaymentStatus.EXPIRED || p.status == PaymentStatus.CANCELED || isExpired(p) ->
+            p.status == PaymentStatus.EXPIRED || p.status == PaymentStatus.CANCELED || isLate(p, t) ->
                 suspense(MismatchType.LATE_DEPOSIT, p, t, t.amount)
             t.amount < p.amount ->
                 mismatches.open(mismatch(MismatchType.UNDERPAYMENT, p, t, p.amount - t.amount))
@@ -180,7 +180,11 @@ internal class DepositMatcher(
         diffAmount = diff,
     )
 
-    private fun isExpired(p: Target) = !now().isBefore(p.expiresAt)
+    /**
+     * 입금이 만료 뒤에 들어왔는지(설계 8.6). 처리 시각이 아니라 입금이 들어간 블록의 시각으로 판단한다.
+     * RPC 장애로 늦게 처리한 입금도 블록 시각이 만료 전이면 제때 들어온 입금이다. 블록 시각이 없는 이전 전송은 처리 시각을 쓴다.
+     */
+    private fun isLate(p: Target, t: DepositTransfer) = !(transfers.blockTime(t.transferId) ?: now()).isBefore(p.expiresAt)
 
     private fun logNoPayment(t: DepositTransfer) =
         log.warn("입금 주소에 해당하는 결제가 없습니다: transfer={} to={}", t.transferId, t.toAddress)

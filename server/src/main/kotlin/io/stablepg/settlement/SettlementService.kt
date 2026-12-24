@@ -11,11 +11,14 @@ import io.stablepg.ledger.JournalType
 import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
+import io.stablepg.reconciliation.MismatchService
+import io.stablepg.reconciliation.MismatchStatus
 import io.stablepg.payment.PaymentSettlementService
 import io.stablepg.payment.SettlementPayment
 import io.stablepg.refund.RefundSettlementService
 import io.stablepg.refund.SettlementRefund
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
@@ -52,7 +55,8 @@ interface SettlementService {
      * 그 가맹점의 보류 플래그를 끄고, 가맹점의 HELD 정산을 모두 CONFIRMED로 바꿔
      * SETTLEMENT_CONFIRMED 분개, 지급 출금, settlement.confirmed Outbox를 기록한다. 정산 지갑으로 출금할 수 없으면 HELD로 남긴다.
      * @return CONFIRMED로 바꾼 정산 ID
-     * @throws io.stablepg.common.error.StablePgException 대상 정산이 HELD가 아니면 INVALID_STATUS(승인도 되돌려진다)
+     * @throws io.stablepg.common.error.StablePgException 대상 정산이 HELD가 아니거나, 자동 보류를 켰는데 가맹점에 미해결 불일치가 남았으면
+     *   INVALID_STATUS(승인도 되돌려진다)
      */
     fun release(settlementId: Long): List<Long>
 }
@@ -111,6 +115,8 @@ internal class DefaultSettlementService(
     private val ledger: LedgerService,
     private val withdrawals: WithdrawalService,
     private val events: EventRecorder,
+    private val mismatches: MismatchService,
+    @Value("\${stablepg.settlement.auto-hold}") private val autoHold: Boolean,
 ) : SettlementService, SettlementProcessing {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -149,6 +155,11 @@ internal class DefaultSettlementService(
             throw StablePgException(ErrorCode.INVALID_STATUS, "보류 중인 정산이 아닙니다: ${target.status}")
         }
         val merchantId = target.merchantId
+        // 자동 보류(STL-09)를 켰으면 가맹점의 불일치가 모두 해결돼야 풀 수 있다. 보류는 불일치가 열릴 때만 걸리므로,
+        // 여기서 막지 않으면 다른 불일치가 남은 채 풀린 보류가 다시 걸리지 않는다.
+        if (autoHold && mismatches.search(emptyList(), UNRESOLVED_MISMATCH, merchantId, 0, 1).isNotEmpty()) {
+            throw StablePgException(ErrorCode.INVALID_STATUS, "미해결 불일치가 남아 있어 정산 보류를 해제할 수 없습니다.")
+        }
         merchants.setSettlementHold(merchantId, false)
         return store.heldIds(merchantId).filter { id ->
             val s = store.lock(id) ?: return@filter false
@@ -273,6 +284,7 @@ internal class DefaultSettlementService(
         private const val PAGE = 500
         private const val ITEM_PAGE = 1000
         private val KST: ZoneId = ZoneId.of("Asia/Seoul")
+        private val UNRESOLVED_MISMATCH = listOf(MismatchStatus.OPEN, MismatchStatus.INVESTIGATING)
 
         /** 기준일 하루의 UTC 구간 [from, to). */
         fun day(settleDate: LocalDate): Pair<Instant, Instant> =

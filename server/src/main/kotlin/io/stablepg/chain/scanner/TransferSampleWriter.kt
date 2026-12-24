@@ -36,10 +36,12 @@ internal class JdbcTransferSampleWriter(private val jdbc: JdbcTemplate) : Transf
         require(transfers.all { it.blockNumber < 0 }) { "합성 전송의 블록 번호는 음수여야 합니다" }
         jdbc.insertRows(
             "chain_transfer",
-            "tx_hash, log_index, block_number, block_hash, from_address, to_address, amount, direction, status, payment_id, created_at",
+            "tx_hash, log_index, block_number, block_hash, block_timestamp, from_address, to_address, amount, direction, status, payment_id, created_at",
             transfers.map { t ->
                 listOf(
-                    t.txHash, 0, t.blockNumber, "0x" + "%064x".format(-t.blockNumber), t.from, t.to, t.amount.toBigDecimal(), t.direction.name,
+                    // 블록 시각은 감지 시각과 같게 둔다.
+                    t.txHash, 0, t.blockNumber, "0x" + "%064x".format(-t.blockNumber), LocalDateTime.ofInstant(t.createdAt, ZoneOffset.UTC),
+                    t.from, t.to, t.amount.toBigDecimal(), t.direction.name,
                     TransferStatus.CONFIRMED.name, t.paymentId, LocalDateTime.ofInstant(t.createdAt, ZoneOffset.UTC),
                 )
             },
