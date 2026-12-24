@@ -60,12 +60,22 @@ interface SweepService {
      */
     fun sweptTotals(addresses: Collection<String>, upToBlock: Long): Map<String, BigInteger>
 
-    /** 아직 확정되지 않은(REQUESTED, SENT, FAILED) 수집을 기본키 순서로 afterId 다음부터 limit건. 미수집 입금 주소를 고를 때 쓴다. */
-    fun findUnconfirmed(afterId: Long, limit: Int): List<UnconfirmedSweep>
+    /** 주소별로 upToBlock 이하 블록에 들어간 마지막 수집 전송(무효화되지 않은 SWEEP 전송)의 블록. 수집이 없는 주소는 빠진다. */
+    fun lastSweptBlocks(addresses: Collection<String>, upToBlock: Long): Map<String, Long>
+
+    /**
+     * afterBlock 시점에 아직 수집되지 않았던 주소를 주소마다 한 건씩, 수집 ID 순서로 afterId 다음부터 limit건. 대사(설계 9.5의 5번)가 쓴다.
+     * 지금 확정되지 않은(REQUESTED, SENT, FAILED) 수집과, 확정됐지만 수집 전송이 afterBlock보다 뒤 블록에 든 수집이다.
+     * 읽는 도중 수집이 확정돼도 대상에서 빠지지 않는다.
+     */
+    fun findOutstanding(afterBlock: Long, afterId: Long, limit: Int): List<OutstandingSweep>
+
+    /** 전송(입금 주소, 해시)에 해당하는 수집의 ID. */
+    fun findIds(transfers: Collection<Pair<String, String>>): Set<Long>
 }
 
-/** 확정되지 않은 수집 한 건. 주소는 소문자다. */
-data class UnconfirmedSweep(val id: Long, val paymentId: Long, val depositAddress: String)
+/** 수집이 끝나지 않았던 입금 주소. 주소는 소문자다. unconfirmed는 지금도 확정되지 않은 수집이 있는지다. */
+data class OutstandingSweep(val id: Long, val paymentId: Long, val depositAddress: String, val unconfirmed: Boolean)
 
 @Service
 internal class DefaultSweepService(
@@ -95,7 +105,12 @@ internal class DefaultSweepService(
     override fun sweptTotals(addresses: Collection<String>, upToBlock: Long): Map<String, BigInteger> =
         store.sweptTotals(addresses.map { it.lowercase() }, upToBlock)
 
-    override fun findUnconfirmed(afterId: Long, limit: Int): List<UnconfirmedSweep> = store.findUnconfirmed(afterId, limit)
+    override fun lastSweptBlocks(addresses: Collection<String>, upToBlock: Long): Map<String, Long> =
+        store.lastSweptBlocks(addresses.map { it.lowercase() }, upToBlock)
+
+    override fun findOutstanding(afterBlock: Long, afterId: Long, limit: Int): List<OutstandingSweep> = store.findOutstanding(afterBlock, afterId, limit)
+
+    override fun findIds(transfers: Collection<Pair<String, String>>): Set<Long> = store.findIds(transfers)
 }
 
 internal data class SweepRow(
@@ -159,11 +174,56 @@ internal class SweepStore(private val jdbc: JdbcTemplate, private val clock: Clo
         return result
     }
 
-    fun findUnconfirmed(afterId: Long, limit: Int): List<UnconfirmedSweep> = jdbc.query(
-        "SELECT id, payment_id, deposit_address FROM sweep WHERE id > ? AND status <> 'CONFIRMED' ORDER BY id LIMIT ?",
-        { rs, _ -> UnconfirmedSweep(rs.getLong("id"), rs.getLong("payment_id"), rs.getString("deposit_address").lowercase()) },
-        afterId, limit,
+    /** [sweptTotals]와 같은 방법으로 찾는다. */
+    fun lastSweptBlocks(addresses: List<String>, upToBlock: Long): Map<String, Long> {
+        if (addresses.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, Long>()
+        jdbc.query(
+            """
+            SELECT s.deposit_address, MAX(t.block_number) AS last_block
+              FROM sweep s
+              JOIN chain_transfer t ON t.tx_hash = s.tx_hash AND t.from_address = s.deposit_address
+             WHERE s.deposit_address IN (${addresses.joinToString(",") { "?" }})
+               AND t.direction = 'SWEEP' AND t.status <> 'ORPHANED' AND t.block_number <= ?
+             GROUP BY s.deposit_address
+            """.trimIndent(),
+            { rs -> result[rs.getString("deposit_address").lowercase()] = rs.getLong("last_block") },
+            *addresses.toTypedArray(), upToBlock,
+        )
+        return result
+    }
+
+    /** 확정되지 않은 수집은 ix_sweep_status, 확정된 전송은 ix_transfer_confirm과 ix_sweep_address로 찾는다. */
+    fun findOutstanding(afterBlock: Long, afterId: Long, limit: Int): List<OutstandingSweep> = jdbc.query(
+        """
+        SELECT MIN(id) AS id, payment_id, deposit_address, MAX(unconfirmed) AS unconfirmed
+          FROM (SELECT id, payment_id, deposit_address, 1 AS unconfirmed FROM sweep WHERE status IN ('REQUESTED', 'SENT', 'FAILED')
+                UNION ALL
+                SELECT s.id, s.payment_id, s.deposit_address, 0 FROM chain_transfer t
+                  JOIN sweep s ON s.deposit_address = t.from_address AND s.tx_hash = t.tx_hash
+                 WHERE t.status = 'CONFIRMED' AND t.direction = 'SWEEP' AND t.block_number > ?) u
+         GROUP BY payment_id, deposit_address
+        HAVING MIN(id) > ?
+         ORDER BY MIN(id)
+         LIMIT ?
+        """.trimIndent(),
+        { rs, _ ->
+            OutstandingSweep(rs.getLong("id"), rs.getLong("payment_id"), rs.getString("deposit_address").lowercase(), rs.getInt("unconfirmed") == 1)
+        },
+        afterBlock, afterId, limit,
     )
+
+    /** ix_sweep_address로 좁힌 뒤 해시를 비교한다. */
+    fun findIds(transfers: Collection<Pair<String, String>>): Set<Long> {
+        if (transfers.isEmpty()) return emptySet()
+        val keys = transfers.map { (address, hash) -> address.lowercase() to hash.lowercase() }.toSet()
+        val addresses = keys.map { it.first }.distinct()
+        return jdbc.query(
+            "SELECT id, deposit_address, tx_hash FROM sweep WHERE deposit_address IN (${addresses.joinToString(",") { "?" }}) AND tx_hash IS NOT NULL",
+            { rs, _ -> rs.getLong("id") to (rs.getString("deposit_address").lowercase() to rs.getString("tx_hash").lowercase()) },
+            *addresses.toTypedArray(),
+        ).filter { it.second in keys }.map { it.first }.toSet()
+    }
 
     fun findByStatus(status: SweepStatus, limit: Int): List<SweepRow> =
         jdbc.query("$SELECT WHERE status = ? ORDER BY id LIMIT ?", ::map, status.name, limit)

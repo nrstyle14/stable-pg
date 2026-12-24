@@ -163,10 +163,10 @@ internal class ReconciliationJobConfig {
 
     /**
      * 한 번 실행에 주소 200개를 처리하고 CONTINUABLE을 돌려준다. 진행 위치(구간, 마지막 ID)와 온체인 합계는 스텝 실행 컨텍스트에 둔다.
-     * 구간 0은 기준일에 만든 결제의 입금 주소, 구간 1은 수집이 확정되지 않은 입금 주소, 구간 2는 수탁 지갑과 합계 비교다.
+     * 구간 0은 기준일에 만든 결제의 입금 주소, 구간 1은 수집이 확정되지 않았거나 마감 블록 뒤에 수집된 입금 주소, 구간 2는 수탁 지갑과 합계 비교다.
      * 합계 비교(REC-06)는 등록할 불일치 유형이 없어 결과를 로그로 남긴다.
-     * 원장은 컨펌 수를 채운 전송만 반영하므로 합계 비교에는 고정 블록보다 컨펌 수만큼 앞선 블록의 잔액을 쓴다. 두 블록 사이에
-     * 수집한 전송이 있는 입금 주소만 다시 읽는다. 그 밖의 주소는 고정 블록의 잔액을 써서, 방금 등록한 미감지 입금이 원장과 어긋나지 않게 한다.
+     * 합계 비교는 온체인과 원장을 모두 마감 블록(고정 블록 − 컨펌 수 − 여유)까지로 맞춘다. 그래서 대사 도중 확정되는 전송은 영향을 주지 않는다.
+     * 여유는 확정된 전송의 분개(Kafka 컨슈머, 출금 워커)가 기록될 시간이다.
      */
     @Bean
     @StepScope
@@ -178,37 +178,40 @@ internal class ReconciliationJobConfig {
         rpc: ChainRpcClient,
         properties: StablePgProperties,
         transactionManager: PlatformTransactionManager,
+        @Value("\${stablepg.batch.recon-cutoff-margin-blocks}") cutoffMargin: Long,
     ): Tasklet {
+        require(cutoffMargin >= 0) { "stablepg.batch.recon-cutoff-margin-blocks는 음수일 수 없습니다" }
         val date = LocalDate.parse(dateText)
         val tx = TransactionTemplate(transactionManager)
         val token = properties.token.normalizedAddress
-        val confirmedBlock = maxOf(0L, pinnedBlock - properties.chain.confirmations)
+        val cutoffBlock = maxOf(0L, pinnedBlock - properties.chain.confirmations - cutoffMargin)
         return Tasklet { _, chunk ->
             val context = chunk.stepContext.stepExecution.executionContext
             val phase = context.getInt(PHASE, 0)
             val lastId = context.getLong(LAST_ID, 0L)
             val onchainTotal = BigInteger(context.getString(ONCHAIN_DEPOSIT, "0"))
             if (phase == 2) {
-                val vault = rpc.tokenBalanceAt(token, properties.vault.normalizedAddress, confirmedBlock)
-                val (deposit, vaultLedger) = recon.custodyBalances()
-                if (onchainTotal == deposit && vault == vaultLedger) {
-                    log.info("수탁 자산 잔액이 원장과 일치합니다: block={} deposit={} vault={}", confirmedBlock, deposit, vault)
+                val vault = recon.vaultBalanceAt(cutoffBlock, pinnedBlock, rpc.tokenBalanceAt(token, properties.vault.normalizedAddress, pinnedBlock))
+                val (deposit, vaultLedger) = recon.custodyBalancesAt(cutoffBlock)
+                val underpaid = BigInteger(context.getString(UNDERPAID, "0")) + recon.underpaidSwept(cutoffBlock)
+                if (onchainTotal - underpaid == deposit && vault == vaultLedger) {
+                    log.info("수탁 자산 잔액이 원장과 일치합니다: block={} deposit={} underpaid={} vault={}", cutoffBlock, onchainTotal, underpaid, vault)
                 } else {
                     log.error(
-                        "수탁 자산 잔액이 원장과 다릅니다(REC-06): block={} 입금주소합={} CUSTODY_DEPOSIT={} 수탁지갑={} CUSTODY_VAULT={}",
-                        confirmedBlock, onchainTotal, deposit, vault, vaultLedger,
+                        "수탁 자산 잔액이 원장과 다릅니다(REC-06): block={} 입금주소합={} 과소입금={} CUSTODY_DEPOSIT={} 수탁지갑={} CUSTODY_VAULT={}",
+                        cutoffBlock, onchainTotal, underpaid, deposit, vault, vaultLedger,
                     )
                 }
                 return@Tasklet RepeatStatus.FINISHED
             }
             val page: BalanceTargetPage =
-                if (phase == 0) recon.recentTargets(date, lastId, BALANCE_PAGE) else recon.unsweptTargets(date, lastId, BALANCE_PAGE)
+                if (phase == 0) recon.recentTargets(date, lastId, BALANCE_PAGE) else recon.unsweptTargets(date, cutoffBlock, lastId, BALANCE_PAGE)
             val targets = page.targets.distinctBy { it.address }
             val balances = targets.associate { it.address to rpc.tokenBalanceAt(token, it.address, pinnedBlock) }
-            if (targets.isNotEmpty()) tx.executeWithoutResult { recon.checkBalances(runId, date, pinnedBlock, targets, balances) }
-            val moved = recon.movedAddresses(balances.keys.toList(), confirmedBlock, pinnedBlock)
-            val confirmed = balances.map { (address, balance) -> if (address in moved) rpc.tokenBalanceAt(token, address, confirmedBlock) else balance }
-            context.putString(ONCHAIN_DEPOSIT, confirmed.fold(onchainTotal, BigInteger::add).toString())
+            val checked = targets.filterNot { it.totalOnly }
+            if (checked.isNotEmpty()) tx.executeWithoutResult { recon.checkBalances(runId, date, pinnedBlock, checked, balances) }
+            context.putString(ONCHAIN_DEPOSIT, (onchainTotal + recon.depositTotalAt(cutoffBlock, pinnedBlock, balances)).toString())
+            context.putString(UNDERPAID, (BigInteger(context.getString(UNDERPAID, "0")) + recon.underpaidRemaining(cutoffBlock, targets)).toString())
             if (page.exhausted) {
                 context.putInt(PHASE, phase + 1)
                 context.putLong(LAST_ID, 0L)
@@ -260,5 +263,6 @@ internal class ReconciliationJobConfig {
         private const val PHASE = "balance.phase"
         private const val LAST_ID = "balance.lastId"
         private const val ONCHAIN_DEPOSIT = "balance.onchainDeposit"
+        private const val UNDERPAID = "balance.underpaid"
     }
 }

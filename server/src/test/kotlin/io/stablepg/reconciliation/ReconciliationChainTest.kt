@@ -4,9 +4,11 @@ import io.stablepg.batch.BatchJobLauncher
 import io.stablepg.batch.BatchRunResult
 import io.stablepg.batch.BatchTrigger
 import io.stablepg.chain.sweep.SweepWorker
+import io.stablepg.chain.withdrawal.WithdrawalSource
 import io.stablepg.common.Ulid
 import io.stablepg.event.OutboxRelay
 import io.stablepg.event.Topics
+import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerAccount
 import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
@@ -326,6 +328,102 @@ class ReconciliationChainTest : WithdrawalChainSupport() {
     }
 
     @Test
+    fun `TC-REC-14 대사 도중 확정된 입금, 수집, 출금은 합계 비교의 양쪽 값을 바꾸지 않는다`(output: CapturedOutput) {
+        // 기준일 결제 하나와, 기준일 밖의 결제 하나. 둘 다 승인됐고 아직 수집 전이다.
+        val inDate = newPayment(11_000_000)
+        val outside = newPayment(12_000_000)
+        listOf(inDate to 11_000_000L, outside to 12_000_000L).forEach { (p, amount) -> deposit(p, amount) }
+        fundVault(3_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        val date = moveToFreshDate(listOf(inDate))
+        itemize(inDate)
+        val pinned = jdbc.queryForObject("SELECT last_block_number FROM scan_cursor", Long::class.java)!!
+        reconcile(date)
+        val before = compared(output)
+        assertThat(before).containsPattern("(입금주소합|deposit)=23000000 ")
+        val ledgerBefore = ledger.balance(LedgerAccount.CUSTODY_DEPOSIT) to ledger.balance(LedgerAccount.CUSTODY_VAULT)
+
+        // 고정 블록을 잡은 뒤: 두 결제의 수집, 정산 지급 출금, 과다 입금 승인, 만료 뒤 입금이 모두 확정되고 분개까지 남는다.
+        val payout = requestPayout(3_000_000)
+        val worker = newWorker()
+        assertThat(sweepWorker.runOnce().sent).isEqualTo(2)
+        assertThat(worker.runOnce().sent).isEqualTo(1)
+        val over = newPayment(5_000_000)
+        deposit(over, 7_000_000)
+        val late = newPayment(4_000_000)
+        jdbc.update("UPDATE payment SET expires_at = TIMESTAMPADD(SECOND, -60, UTC_TIMESTAMP(6)) WHERE id = ?", late.id)
+        deposit(late, 4_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(worker.runOnce().confirmed).isEqualTo(1)
+        assertThat(ledgerNet(LedgerAccount.CUSTODY_VAULT, listOf("SETTLEMENT" to payout))).isEqualTo(BigInteger.valueOf(-3_000_000))
+        // 원장 전체 잔액은 실제로 움직였다. 입금: 수집 −23, 승인 +5, 과다 +2, 지연 +4. 지갑: 수집 +23, 지급 −3.
+        assertThat(ledger.balance(LedgerAccount.CUSTODY_DEPOSIT) - ledgerBefore.first).isEqualTo(BigInteger.valueOf(-12_000_000))
+        assertThat(ledger.balance(LedgerAccount.CUSTODY_VAULT) - ledgerBefore.second).isEqualTo(BigInteger.valueOf(20_000_000))
+
+        ReconFaults.scannedBlock = pinned
+        reconcile(date, rerun = true)
+
+        assertThat(compared(output)).isEqualTo(before)
+    }
+
+    @Test
+    fun `TC-REC-14 과소 입금은 수집 전에도 수집 뒤에도 합계 비교에 차이를 만들지 않는다`(output: CapturedOutput) {
+        // 계정 전체 잔액에는 다른 테스트의 분개가 섞이므로, 과소 입금 전후로 비교의 차이가 그대로인지 본다.
+        anvil.mine(CONFIRMATIONS)
+        process()
+        jdbc.update("UPDATE sweep SET status = 'CONFIRMED' WHERE status <> 'CONFIRMED'")
+        fun compare(ps: List<PaymentSnapshot>): Compared {
+            reconcile(moveToFreshDate(ps))
+            return comparedValues(output)
+        }
+        val base = compare(emptyList())
+        assertThat(base.onchain).isZero()
+
+        // 기준일 결제에 과소 입금: 주소 잔액에는 있고 원장에는 없다.
+        val waiting = newPayment(10_000_000)
+        deposit(waiting, 6_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(mismatchesOf(waiting).single().type).isEqualTo(MismatchType.UNDERPAYMENT)
+        with(compare(listOf(waiting))) {
+            assertThat(onchain).isEqualTo(BigInteger.valueOf(6_000_000))
+            assertThat(diff).isEqualTo(base.diff)
+            assertThat(underpaid - base.underpaid).isEqualTo(BigInteger.valueOf(6_000_000))
+        }
+        // 다음 기준일에는 이 주소가 대상이 아니다. 합계에 없는 금액을 빼면 안 된다.
+        assertThat(compare(emptyList())).isEqualTo(base)
+
+        // 과소 입금 뒤 정확한 입금으로 승인된 결제: 수집 전에는 주소에 두 입금이 함께 있다.
+        val paid = newPayment(10_000_000)
+        deposit(paid, 3_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        deposit(paid, 10_000_000)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(status(paid)).isEqualTo("APPROVED")
+        with(compare(emptyList())) {
+            assertThat(onchain).isEqualTo(BigInteger.valueOf(13_000_000))
+            assertThat(diff).isEqualTo(base.diff)
+            assertThat(underpaid - base.underpaid).isEqualTo(BigInteger.valueOf(3_000_000))
+        }
+
+        // 수집은 두 입금을 함께 옮기고 그 금액으로 분개한다. 주소는 비었지만 CUSTODY_DEPOSIT은 과소 입금액만큼 더 줄어 있다.
+        assertThat(sweepWorker.runOnce().sent).isEqualTo(1)
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(ledgerNet(LedgerAccount.CUSTODY_DEPOSIT, listOf("PAYMENT" to paid.id, "SWEEP" to sweepIdOf(paid)))).isEqualTo(BigInteger.valueOf(-3_000_000))
+        with(compare(emptyList())) {
+            assertThat(onchain).isZero()
+            assertThat(diff).isEqualTo(base.diff)
+            assertThat(vaultDiff).isEqualTo(base.vaultDiff)
+            assertThat(underpaid - base.underpaid).isEqualTo(BigInteger.valueOf(3_000_000))
+        }
+    }
+
+    @Test
     fun `TC-REC-14 고정 블록 직전에 생긴 미감지 입금은 등록한 금액 그대로 합계에 든다`(output: CapturedOutput) {
         val p = newPayment(9_000_000)
         // 스캐너가 읽지 못한 입금이 고정 블록에 있다. 대사가 등록하며 원장에도 넣으므로 합계에서도 빼지 않는다.
@@ -487,10 +585,47 @@ class ReconciliationChainTest : WithdrawalChainSupport() {
         )
     }
 
-    private fun reconcile(date: LocalDate): ReconRunView {
-        val r = launcher.launch("reconciliationJob", date.toString(), BatchTrigger.MANUAL) as BatchRunResult.Executed
+    private fun reconcile(date: LocalDate, rerun: Boolean = false): ReconRunView {
+        val r = launcher.launch("reconciliationJob", date.toString(), BatchTrigger.MANUAL, rerun) as BatchRunResult.Executed
         assertThat(r.status).isEqualTo(BatchStatus.COMPLETED)
         return recon.findRuns(date).last()
+    }
+
+    /** 마지막 대사가 남긴 합계 비교(REC-06) 로그의 내용. */
+    private fun compared(output: CapturedOutput): String =
+        output.out.lines().last { "수탁 자산 잔액이 원장" in it }.substringAfter("수탁 자산")
+
+    /** 합계 비교 로그의 값. diff는 비교가 판정하는 입금 주소 쪽 차이, vaultDiff는 수탁 지갑 쪽 차이다. */
+    private data class Compared(val onchain: BigInteger, val underpaid: BigInteger, val diff: BigInteger, val vaultDiff: BigInteger)
+
+    private fun comparedValues(output: CapturedOutput): Compared {
+        val line = compared(output)
+        fun value(vararg names: String) =
+            names.firstNotNullOfOrNull { Regex("(?:^| )$it=(-?\\d+)").find(line)?.groupValues?.get(1)?.toBigInteger() }
+        val onchain = value("입금주소합", "deposit")!!
+        val underpaid = value("과소입금", "underpaid") ?: BigInteger.ZERO
+        // 일치 로그는 원장 값을 따로 적지 않는다.
+        val depositLedger = value("CUSTODY_DEPOSIT") ?: (onchain - underpaid)
+        val vault = value("수탁지갑", "vault")!!
+        return Compared(onchain, underpaid, onchain - underpaid - depositLedger, vault - (value("CUSTODY_VAULT") ?: vault))
+    }
+
+    private fun sweepIdOf(p: PaymentSnapshot): Long =
+        jdbc.queryForObject("SELECT id FROM sweep WHERE payment_id = ? AND status = 'CONFIRMED'", Long::class.java, p.id)!!
+
+    /** 정산 지급 출금을 요청하고 정산 ID를 돌려준다. */
+    private fun requestPayout(amount: Long): Long = tx {
+        jdbc.update(
+            """
+            INSERT INTO settlement (merchant_id, settle_date, approved_amount, refunded_amount, fee_amount, carry_in_amount, payout_amount, status, created_at, updated_at)
+            VALUES (?, '2001-01-01', ?, 0, 0, 0, ?, 'CONFIRMED', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+            """.trimIndent(),
+            merchant.id, amount, amount,
+        )
+        val id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long::class.java)!!
+        ledger.record(Journals.settlementConfirmed(id, merchant.id, BigInteger.valueOf(amount)))
+        withdrawals.request(WithdrawalSource.SETTLEMENT, id, randomAddress(), BigInteger.valueOf(amount))
+        id
     }
 
     private fun status(p: PaymentSnapshot): String = jdbc.queryForObject("SELECT status FROM payment WHERE id = ?", String::class.java, p.id)!!

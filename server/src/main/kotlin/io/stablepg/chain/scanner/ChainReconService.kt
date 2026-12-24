@@ -39,8 +39,17 @@ interface ChainReconService {
     /** 결제에 연결된 전송 전부. ix_transfer_payment를 탄다. */
     fun transfersOfPayment(paymentId: Long): List<ReconTransfer>
 
+    /** 기본키로 찾은 전송. */
+    fun findByIds(ids: Collection<Long>): List<ReconTransfer>
+
     /** 주소별로, upToBlock 이하 블록에서 감지된 무효화되지 않은 DEPOSIT 전송액 합계. 전송이 없는 주소는 빠진다. */
     fun depositTotals(addresses: Collection<String>, upToBlock: Long): Map<String, BigInteger>
+
+    /** afterBlock보다 뒤 블록에 든 CONFIRMED 전송을 기본키 순서로 afterId 다음부터 limit건. ix_transfer_confirm을 탄다. */
+    fun findConfirmedAfterBlock(afterBlock: Long, afterId: Long, limit: Int): List<ReconTransfer>
+
+    /** fromBlock보다 뒤, toBlock 이하 블록에서 수탁 지갑에 들어온 수집 − 나간 출금. 무효화된 전송은 빠진다. ix_transfer_confirm을 탄다. */
+    fun vaultNet(fromBlock: Long, toBlock: Long): BigInteger
 }
 
 @Service
@@ -66,6 +75,9 @@ internal class JdbcChainReconService(
     override fun transfersOfPayment(paymentId: Long): List<ReconTransfer> =
         jdbc.query("$SELECT WHERE payment_id = :paymentId ORDER BY id", mapOf("paymentId" to paymentId)) { rs, _ -> map(rs) }
 
+    override fun findByIds(ids: Collection<Long>): List<ReconTransfer> =
+        if (ids.isEmpty()) emptyList() else jdbc.query("$SELECT WHERE id IN (:ids) ORDER BY id", mapOf("ids" to ids)) { rs, _ -> map(rs) }
+
     override fun depositTotals(addresses: Collection<String>, upToBlock: Long): Map<String, BigInteger> {
         if (addresses.isEmpty()) return emptyMap()
         val result = mutableMapOf<String, BigInteger>()
@@ -80,6 +92,22 @@ internal class JdbcChainReconService(
         ) { rs -> result[rs.getString("to_address").lowercase()] = rs.getBigDecimal("total").toBigIntegerExact() }
         return result
     }
+
+    override fun findConfirmedAfterBlock(afterBlock: Long, afterId: Long, limit: Int): List<ReconTransfer> =
+        jdbc.query(
+            "$SELECT WHERE status = 'CONFIRMED' AND block_number > :afterBlock AND id > :afterId ORDER BY id LIMIT :limit",
+            mapOf("afterBlock" to afterBlock, "afterId" to afterId, "limit" to limit),
+        ) { rs, _ -> map(rs) }
+
+    override fun vaultNet(fromBlock: Long, toBlock: Long): BigInteger =
+        jdbc.queryForObject(
+            """
+            SELECT COALESCE(SUM(CASE direction WHEN 'SWEEP' THEN amount ELSE -amount END), 0) FROM chain_transfer
+             WHERE status IN ('DETECTED', 'CONFIRMED') AND direction IN ('SWEEP', 'WITHDRAWAL')
+               AND block_number > :fromBlock AND block_number <= :toBlock
+            """.trimIndent(),
+            mapOf("fromBlock" to fromBlock, "toBlock" to toBlock), java.math.BigDecimal::class.java,
+        )!!.toBigIntegerExact()
 
     private fun map(rs: ResultSet) = ReconTransfer(
         id = rs.getLong("id"),

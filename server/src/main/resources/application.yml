@@ -118,6 +118,8 @@ stablepg:
     settlement-partitions: 4
     # dailyStatJob의 rebuildStep 파티션 수(가맹점 ID 범위로 나눈다)
     stat-partitions: 4
+    # 대사의 합계 비교(REC-06) 마감 블록을 고정 블록 − 컨펌 수보다 더 앞당기는 블록 수. 확정된 전송의 분개가 기록될 시간이다(블록 약 1초).
+    recon-cutoff-margin-blocks: 60
     # sampleDataJob의 파티션 수(거래 번호 범위로 나눈다)
     sample-partitions: 4
   metrics:

@@ -118,8 +118,14 @@ interface MismatchService {
     /** 주어진 유형 중 이 dedup_key의 불일치. uk_mismatch를 유형별로 탄다. */
     fun findByKey(types: Collection<MismatchType>, dedupKey: String): MismatchView?
 
+    /** 주어진 유형 중 이 dedup_key들의 불일치 ID. uk_mismatch를 유형별로 탄다. */
+    fun findIdsByKeys(types: Collection<MismatchType>, dedupKeys: Collection<String>): List<Long>
+
     /** 결제에 걸린 이 유형의 불일치. ix_mismatch_payment를 탄다. */
     fun findByPayment(paymentId: Long, type: MismatchType): List<MismatchView>
+
+    /** 결제들에 걸린 이 유형의 불일치. ix_mismatch_payment를 탄다. */
+    fun findByPayments(paymentIds: Collection<Long>, type: MismatchType): List<MismatchView>
 
     /** 해결되지 않은(OPEN, INVESTIGATING) 불일치의 유형별 건수. 없는 유형은 빠진다. ix_mismatch_queue를 탄다. */
     fun countUnresolved(): Map<MismatchType, Long>
@@ -198,8 +204,19 @@ internal class JdbcMismatchService(
         ) { rs, _ -> map(rs) }.firstOrNull()
     }
 
+    override fun findIdsByKeys(types: Collection<MismatchType>, dedupKeys: Collection<String>): List<Long> =
+        if (types.isEmpty() || dedupKeys.isEmpty()) emptyList()
+        else named.queryForList(
+            "SELECT id FROM recon_mismatch WHERE type IN (:types) AND dedup_key IN (:keys)",
+            mapOf("types" to types.map { it.name }, "keys" to dedupKeys), Long::class.java,
+        )
+
     override fun findByPayment(paymentId: Long, type: MismatchType): List<MismatchView> =
         jdbc.query("$SELECT WHERE payment_id = ? AND type = ? ORDER BY id", { rs, _ -> map(rs) }, paymentId, type.name)
+
+    override fun findByPayments(paymentIds: Collection<Long>, type: MismatchType): List<MismatchView> =
+        if (paymentIds.isEmpty()) emptyList()
+        else named.query("$SELECT WHERE payment_id IN (:ids) AND type = :type ORDER BY id", mapOf("ids" to paymentIds, "type" to type.name)) { rs, _ -> map(rs) }
 
     override fun countUnresolved(): Map<MismatchType, Long> = named.query(
         "SELECT type, COUNT(*) AS cnt FROM recon_mismatch WHERE status IN (:statuses) GROUP BY type",

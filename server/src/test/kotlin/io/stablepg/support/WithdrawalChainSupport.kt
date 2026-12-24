@@ -12,6 +12,7 @@ import io.stablepg.chain.withdrawal.WithdrawalSourceHandlers
 import io.stablepg.chain.withdrawal.WithdrawalStore
 import io.stablepg.chain.withdrawal.WithdrawalWorker
 import io.stablepg.common.config.StablePgProperties
+import org.junit.jupiter.api.BeforeEach
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
@@ -38,6 +39,15 @@ abstract class WithdrawalChainSupport : ChainTestSupport() {
     @Autowired lateinit var properties: StablePgProperties
     @Autowired lateinit var transactionManager: PlatformTransactionManager
     @Autowired lateinit var jdbc: JdbcTemplate
+
+    /**
+     * 다른 테스트가 남긴 출금은 이 테스트의 검증 대상이 아니다. 그대로 두면 워커가 먼저 보내 이 테스트가 넣은 수탁 지갑 잔액을 쓴다.
+     * 어떤 테스트가 먼저 도는지는 빌드마다 다를 수 있다.
+     */
+    @BeforeEach
+    fun closeLeftoverWithdrawals() {
+        jdbc.update("UPDATE withdrawal SET status = 'FAILED' WHERE status IN ('REQUESTED', 'SIGNED', 'SENT')")
+    }
 
     internal fun newWorker(client: ChainRpcClient = rpc) =
         WithdrawalWorker(withdrawalStore, nonces, wallet, handlers, transfers, client, properties, transactionManager)

@@ -61,6 +61,8 @@ abstract class IntegrationTestSupport {
             System.setProperty("stablepg.withdrawal-worker.enabled", "false")
             System.setProperty("stablepg.webhook-worker.enabled", "false")
             System.setProperty("stablepg.batch.scheduler-enabled", "false")
+            // 테스트는 분개가 모두 기록된 뒤에 대사하므로 여유를 두지 않는다. 여유를 두면 앞선 테스트의 전송이 마감 블록 뒤에 섞인다.
+            System.setProperty("stablepg.batch.recon-cutoff-margin-blocks", "0")
             System.setProperty("stablepg.metrics.refresh-enabled", "false")
             // 업무 컨슈머(payment-matcher 등)는 체인 테스트에서만 켠다. 여러 테스트 컨텍스트가 같은 그룹을 나눠 갖지 않게 한다.
             System.setProperty("stablepg.consumers.auto-startup", "false")

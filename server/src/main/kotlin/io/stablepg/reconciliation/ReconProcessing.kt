@@ -14,6 +14,7 @@ import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerAccount
 import io.stablepg.ledger.LedgerQueryService
 import io.stablepg.ledger.LedgerService
+import io.stablepg.ledger.Side
 import io.stablepg.payment.PaymentKeyDirectory
 import io.stablepg.payment.PaymentReconService
 import io.stablepg.payment.PaymentSettlementService
@@ -24,6 +25,7 @@ import io.stablepg.settlement.SettlementService
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.math.BigInteger
@@ -54,8 +56,14 @@ interface ReconService {
     fun findRuns(reconDate: LocalDate): List<ReconRunView>
 }
 
-/** 잔액 확인(설계 9.5의 5번) 대상 입금 주소와 그 결제. */
-data class BalanceTarget(val address: String, val payment: ReconPayment)
+/**
+ * 잔액 확인(설계 9.5의 5번) 대상 입금 주소와 그 결제. totalOnly면 미감지 입금은 확인하지 않고 합계 비교(REC-06)에만 넣는다.
+ * 지금은 수집이 끝났지만 마감 블록에서는 잔액이 남아 있던 주소다.
+ */
+data class BalanceTarget(val address: String, val payment: ReconPayment, val totalOnly: Boolean = false)
+
+/** 마감 블록까지의 수탁 자산 원장 잔액. */
+data class CustodyBalances(val deposit: BigInteger, val vault: BigInteger)
 
 /** 잔액 확인 대상의 한 페이지. nextId는 다음 페이지를 읽을 위치이고, 빈 페이지면 그 구간이 끝났다. */
 data class BalanceTargetPage(val targets: List<BalanceTarget>, val nextId: Long, val exhausted: Boolean)
@@ -97,8 +105,11 @@ interface ReconProcessing {
     /** 5. balanceCheckStep 대상: 기준일에 만든 결제의 입금 주소. */
     fun recentTargets(reconDate: LocalDate, afterId: Long, limit: Int): BalanceTargetPage
 
-    /** 5. balanceCheckStep 대상: 수집이 확정되지 않은 입금 주소. 기준일에 만든 결제의 주소는 [recentTargets]에서 이미 봤으므로 뺀다. */
-    fun unsweptTargets(reconDate: LocalDate, afterId: Long, limit: Int): BalanceTargetPage
+    /**
+     * 5. balanceCheckStep 대상: 수집이 확정되지 않았거나 마감 블록 뒤에 수집된 입금 주소.
+     * 기준일에 만든 결제의 주소는 [recentTargets]에서 이미 봤으므로 뺀다.
+     */
+    fun unsweptTargets(reconDate: LocalDate, cutoffBlock: Long, afterId: Long, limit: Int): BalanceTargetPage
 
     /**
      * 5. balanceCheckStep. 고정 블록의 온체인 잔액(onchain)을 이벤트로 수집한 합계와 비교한다(CHN-04).
@@ -109,11 +120,32 @@ interface ReconProcessing {
     /** 6. settlementCoverageStep */
     fun checkSettlementCoverage(runId: Long, approvals: List<SettlementPayment>)
 
-    /** 주소 가운데 fromBlock 뒤, toBlock 이하 블록에 수집한 입금이나 수집 전송이 있는 주소. REC-06 비교에서 잔액을 fromBlock으로 다시 읽을 주소다. */
-    fun movedAddresses(addresses: List<String>, fromBlock: Long, toBlock: Long): Set<String>
+    /**
+     * REC-06 비교에 쓰는 입금 주소 잔액 합. 고정 블록의 온체인 잔액(onchain)에서 마감 블록 뒤, 고정 블록까지 들어온 입금을 빼고 나간 수집을 더해
+     * 마감 블록의 잔액으로 되돌린다. 미감지 입금은 전송 기록이 없어 그대로 남고, 원장에도 등록한 분개가 그대로 남는다.
+     */
+    fun depositTotalAt(cutoffBlock: Long, pinnedBlock: Long, onchain: Map<String, BigInteger>): BigInteger
 
-    /** REC-06 비교에 쓰는 원장 잔액. */
-    fun custodyBalances(): Pair<BigInteger, BigInteger>
+    /** REC-06 비교에 쓰는 수탁 지갑 잔액. 고정 블록의 온체인 잔액을 [depositTotalAt]과 같은 방법으로 마감 블록으로 되돌린다. */
+    fun vaultBalanceAt(cutoffBlock: Long, pinnedBlock: Long, onchain: BigInteger): BigInteger
+
+    /**
+     * REC-06 비교에 쓰는 원장 잔액. 현재 잔액에서 마감 블록 뒤의 전송이 만든 분개를 뺀다.
+     * 분개 시각이 아니라 전송이 든 블록으로 자른다. 분개는 컨펌 뒤에 기록돼 시각으로는 블록과 맞출 수 없다.
+     */
+    fun custodyBalancesAt(cutoffBlock: Long): CustodyBalances
+
+    /**
+     * 마감 블록까지 확정된 과소 입금 중, 마감 블록에서 이 주소들에 남아 있던 금액.
+     * 과소 입금은 불일치로 등록만 하고 분개하지 않으므로, 입금 주소 합에는 있고 CUSTODY_DEPOSIT에는 없다. REC-06 비교는 이 금액을 뺀다.
+     */
+    fun underpaidRemaining(cutoffBlock: Long, targets: List<BalanceTarget>): BigInteger
+
+    /**
+     * 마감 블록까지 확정된 과소 입금 중, 마감 블록까지 수집된 금액. 기준일과 관계없이 모두 더한다.
+     * 수집 분개는 주소의 잔액 전부로 기록하므로, 분개한 적 없는 이 금액만큼 CUSTODY_DEPOSIT이 계속 더 줄어 있다.
+     */
+    fun underpaidSwept(cutoffBlock: Long): BigInteger
 }
 
 @Service
@@ -270,13 +302,14 @@ internal class DefaultReconProcessing(
         return BalanceTargetPage(page.map { BalanceTarget(it.depositAddress, it) }, page.lastOrNull()?.id ?: afterId, page.size < limit)
     }
 
-    override fun unsweptTargets(reconDate: LocalDate, afterId: Long, limit: Int): BalanceTargetPage {
+    override fun unsweptTargets(reconDate: LocalDate, cutoffBlock: Long, afterId: Long, limit: Int): BalanceTargetPage {
         val (from, to) = day(reconDate)
-        val page = sweeps.findUnconfirmed(afterId, limit)
+        val page = sweeps.findOutstanding(cutoffBlock, afterId, limit)
+        val unconfirmed = page.filter { it.unconfirmed }.map { it.depositAddress }.toSet()
         val byAddress = payments.findByDepositAddresses(page.map { it.depositAddress }.toSet())
         val targets = byAddress.values
             .filter { it.createdAt.isBefore(from) || !it.createdAt.isBefore(to) }
-            .map { BalanceTarget(it.depositAddress, it) }
+            .map { BalanceTarget(it.depositAddress, it, totalOnly = it.depositAddress.lowercase() !in unconfirmed) }
         return BalanceTargetPage(targets, page.lastOrNull()?.id ?: afterId, page.size < limit)
     }
 
@@ -309,16 +342,79 @@ internal class DefaultReconProcessing(
         })
     }
 
-    override fun movedAddresses(addresses: List<String>, fromBlock: Long, toBlock: Long): Set<String> {
-        val depositsBefore = chain.depositTotals(addresses, fromBlock)
-        val depositsAfter = chain.depositTotals(addresses, toBlock)
-        val sweptBefore = sweeps.sweptTotals(addresses, fromBlock)
-        val sweptAfter = sweeps.sweptTotals(addresses, toBlock)
-        return addresses.filter { depositsBefore[it] != depositsAfter[it] || sweptBefore[it] != sweptAfter[it] }.toSet()
+    override fun depositTotalAt(cutoffBlock: Long, pinnedBlock: Long, onchain: Map<String, BigInteger>): BigInteger {
+        val addresses = onchain.keys
+        fun net(totals: (Long) -> Map<String, BigInteger>) =
+            totals(pinnedBlock).values.fold(BigInteger.ZERO, BigInteger::add) - totals(cutoffBlock).values.fold(BigInteger.ZERO, BigInteger::add)
+        val deposited = net { chain.depositTotals(addresses, it) }
+        val swept = net { sweeps.sweptTotals(addresses, it) }
+        return onchain.values.fold(BigInteger.ZERO, BigInteger::add) - deposited + swept
     }
 
-    override fun custodyBalances(): Pair<BigInteger, BigInteger> =
-        ledger.balance(LedgerAccount.CUSTODY_DEPOSIT) to ledger.balance(LedgerAccount.CUSTODY_VAULT)
+    override fun vaultBalanceAt(cutoffBlock: Long, pinnedBlock: Long, onchain: BigInteger): BigInteger =
+        onchain - chain.vaultNet(cutoffBlock, pinnedBlock)
+
+    // 잔액과 뺄 분개를 같은 스냅샷에서 읽는다. 기본 격리 수준(READ COMMITTED)이면 두 조회 사이에 확정된 전송이 한쪽에만 들어간다.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    override fun custodyBalancesAt(cutoffBlock: Long): CustodyBalances {
+        var deposit = ledger.balance(LedgerAccount.CUSTODY_DEPOSIT)
+        var vault = ledger.balance(LedgerAccount.CUSTODY_VAULT)
+        // 한 원인의 분개를 두 번 빼지 않는다. 한 결제나 수집에 전송이 여러 건 걸려 있을 수 있다.
+        val seen = mutableSetOf<Pair<String, Long>>()
+        fun subtract(refType: String, ids: Collection<Long>, types: Set<JournalType>, seenKey: String = refType) {
+            val fresh = ids.toSet().filter { seen.add(seenKey to it) }
+            val names = types.map { it.name }.toSet()
+            ledgerQuery.journals(refType, fresh).filter { it.txnType in names }.flatMap { it.entries }.forEach { e ->
+                val amount = if (e.side == Side.DR.name) e.amount else -e.amount
+                if (e.account == LedgerAccount.CUSTODY_DEPOSIT.name) deposit -= amount
+                if (e.account == LedgerAccount.CUSTODY_VAULT.name) vault -= amount
+            }
+        }
+        var lastId = 0L
+        while (true) {
+            val page = chain.findConfirmedAfterBlock(cutoffBlock, lastId, CUTOFF_PAGE)
+            if (page.isEmpty()) break
+            val byDirection = page.groupBy { it.direction }
+            val received = byDirection[TransferDirection.DEPOSIT].orEmpty()
+            // 되돌린 뒤 다시 승인된 결제는 이전 승인과 되돌림이 상쇄되므로 결제의 분개를 모두 더해 뺀다.
+            subtract("PAYMENT", received.mapNotNull { it.paymentId }, setOf(JournalType.PAYMENT_APPROVED, JournalType.PAYMENT_REVERTED))
+            val suspended = mismatches.findIdsByKeys(TRANSFER_TYPES, received.map { MismatchService.transferKey(it.id) })
+            subtract("MISMATCH", suspended, setOf(JournalType.SUSPENSE_RECEIVED), "SUSPENSE")
+            subtract("SWEEP", sweeps.findIds(byDirection[TransferDirection.SWEEP].orEmpty().map { it.fromAddress to it.txHash }), setOf(JournalType.SWEEP_CONFIRMED))
+            val sent = withdrawals.findByTxHashes(byDirection[TransferDirection.WITHDRAWAL].orEmpty().map { it.txHash }).groupBy({ it.source }, { it.sourceId })
+            subtract("REFUND", sent[WithdrawalSource.REFUND].orEmpty(), setOf(JournalType.REFUND_COMPLETED))
+            subtract("SETTLEMENT", sent[WithdrawalSource.SETTLEMENT].orEmpty(), setOf(JournalType.PAYOUT_COMPLETED))
+            subtract("MISMATCH", sent[WithdrawalSource.MISMATCH].orEmpty(), setOf(JournalType.SUSPENSE_REFUND_COMPLETED), "SUSPENSE_REFUND")
+            lastId = page.last().id
+        }
+        return CustodyBalances(deposit, vault)
+    }
+
+    override fun underpaidRemaining(cutoffBlock: Long, targets: List<BalanceTarget>): BigInteger =
+        underpaidAt(cutoffBlock, mismatches.findByPayments(targets.map { it.payment.id }, MismatchType.UNDERPAYMENT)).first
+
+    override fun underpaidSwept(cutoffBlock: Long): BigInteger {
+        var total = BigInteger.ZERO
+        var lastId = 0L
+        while (true) {
+            val page = mismatches.search(listOf(MismatchType.UNDERPAYMENT), emptyList(), null, lastId, CUTOFF_PAGE)
+            if (page.isEmpty()) return total
+            total += underpaidAt(cutoffBlock, page).second
+            lastId = page.last().id
+        }
+    }
+
+    /**
+     * 과소 입금 불일치의 입금액을 마감 블록에서 (주소에 남은 금액, 수집된 금액)으로 나눈다. 해결된 불일치도 돈은 그대로이므로 센다.
+     * diff_amount는 모자란 금액이라 쓰지 않고 전송액을 쓴다.
+     */
+    private fun underpaidAt(cutoffBlock: Long, underpayments: List<MismatchView>): Pair<BigInteger, BigInteger> {
+        val transfers = chain.findByIds(underpayments.mapNotNull { it.chainTransferId })
+            .filter { it.status == TransferStatus.CONFIRMED && it.blockNumber <= cutoffBlock }
+        val lastSwept = sweeps.lastSweptBlocks(transfers.map { it.toAddress }.toSet(), cutoffBlock)
+        val (swept, remaining) = transfers.partition { t -> lastSwept[t.toAddress]?.let { it >= t.blockNumber } ?: false }
+        return remaining.sumOf { it.amount } to swept.sumOf { it.amount }
+    }
 
     // ---- 6. settlementCoverageStep -------------------------------------------------------------
 
@@ -365,6 +461,7 @@ internal class DefaultReconProcessing(
     override fun findRuns(reconDate: LocalDate): List<ReconRunView> = runs.findByDate(reconDate)
 
     companion object {
+        private const val CUTOFF_PAGE = 1000
         private val KST: ZoneId = ZoneId.of("Asia/Seoul")
         private val SETTLED = setOf(PaymentStatus.APPROVED, PaymentStatus.PARTIAL_REFUNDED, PaymentStatus.REFUNDED)
 

@@ -100,6 +100,9 @@ interface WithdrawalService {
 
     /** 이 트랜잭션 해시로 보낸 출금. 없으면 null. 대사(설계 9.5의 4번)가 쓴다. */
     fun findByTxHash(txHash: String): WithdrawalView?
+
+    /** 이 트랜잭션 해시들로 보낸 출금. */
+    fun findByTxHashes(txHashes: Collection<String>): List<WithdrawalView>
 }
 
 /** 출금 받는 주소로 쓸 수 없는 주소. */
@@ -161,6 +164,8 @@ internal class DefaultWithdrawalService(
 
     override fun findByTxHash(txHash: String): WithdrawalView? = store.findByTxHash(txHash.lowercase())
 
+    override fun findByTxHashes(txHashes: Collection<String>): List<WithdrawalView> = store.findByTxHashes(txHashes.map { it.lowercase() }.distinct())
+
     companion object {
         private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
         private const val ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -216,6 +221,10 @@ internal class WithdrawalStore(private val jdbc: JdbcTemplate, private val clock
     /** ix_withdrawal_status를 탄다. */
     // ix_withdrawal_tx
     fun findByTxHash(txHash: String): WithdrawalView? = jdbc.query("$SELECT WHERE tx_hash = ?", ::map, txHash).firstOrNull()
+
+    fun findByTxHashes(txHashes: List<String>): List<WithdrawalView> =
+        if (txHashes.isEmpty()) emptyList()
+        else jdbc.query("$SELECT WHERE tx_hash IN (${txHashes.joinToString(",") { "?" }})", ::map, *txHashes.toTypedArray())
 
     fun findByStatus(status: WithdrawalStatus, limit: Int): List<WithdrawalView> =
         jdbc.query("$SELECT WHERE status = ? ORDER BY id LIMIT ?", ::map, status.name, limit)
