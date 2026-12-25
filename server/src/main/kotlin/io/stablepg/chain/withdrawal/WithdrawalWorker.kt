@@ -32,7 +32,7 @@ data class WithdrawalRunResult(val signed: Int, val sent: Int, val confirmed: In
  *    수탁 지갑 잔액(서명했지만 아직 블록에 들어가지 않은 출금액을 뺀 값)이 모자라면 실패시키지 않고 다음 실행까지 기다린다.
  *
  * RPC는 트랜잭션 밖에서 부른다. nonce는 wallet_nonce 행 잠금으로 배정한다.
- * 같은 nonce로 수수료를 올려 다시 보내는 기능은 없다(WP-23).
+ * 워커는 수수료를 올리지 않는다. 운영자가 [WithdrawalResendService]로 새로 서명해 SIGNED로 저장한 출금을 3번에서 보낼 뿐이다(CHN-07).
  */
 @Service
 class WithdrawalWorker internal constructor(
@@ -103,27 +103,31 @@ class WithdrawalWorker internal constructor(
 
     /** 2단계. 출금 하나를 자기 트랜잭션에서 확정하거나 실패 처리한다. */
     private fun settle(w: WithdrawalView): Settled {
-        val hash = w.txHash ?: return Settled.PENDING
-        val transfer = transfers.confirmedWithdrawal(hash)
-        if (transfer != null) {
+        val current = w.txHash ?: return Settled.PENDING
+        // 수수료를 올려 재전송한 출금은 같은 nonce의 이전 트랜잭션이 들어갔을 수도 있다. 하나만 들어가므로 모두 확인한다.
+        val hashes = listOf(current) + store.replacedHashes(w.id)
+        for (hash in hashes) {
+            val transfer = transfers.confirmedWithdrawal(hash) ?: continue
             if (transfer.toAddress != w.toAddress || transfer.amount != w.amount) {
                 log.error("확정된 출금 전송이 출금 요청과 다릅니다. 확정하지 않습니다: withdrawalId={} txHash={}", w.id, hash)
                 return Settled.PENDING
             }
-            return if (finish(w, WithdrawalStatus.CONFIRMED)) Settled.CONFIRMED else Settled.PENDING
+            return if (finish(w, WithdrawalStatus.CONFIRMED, hash)) Settled.CONFIRMED else Settled.PENDING
         }
-        val receipt = rpc.receipt(hash) ?: return Settled.PENDING
+        val (hash, receipt) = hashes.firstNotNullOfOrNull { h -> rpc.receipt(h)?.let { h to it } } ?: return Settled.PENDING
         if (receipt.succeeded) return Settled.PENDING // 스캐너가 확정하면 다음 실행에서 CONFIRMED가 된다.
         if (rpc.blockNumber() - receipt.blockNumber < properties.chain.confirmations) return Settled.PENDING
         log.error("출금 트랜잭션이 실패 영수증으로 확정됐습니다: withdrawalId={} txHash={}", w.id, hash)
-        return if (finish(w, WithdrawalStatus.FAILED)) Settled.FAILED else Settled.PENDING
+        return if (finish(w, WithdrawalStatus.FAILED, hash)) Settled.FAILED else Settled.PENDING
     }
 
-    private fun finish(w: WithdrawalView, to: WithdrawalStatus): Boolean = tx.execute {
+    /** [minedHash]는 블록에 들어간 트랜잭션이다. 재전송 전 트랜잭션이 들어갔으면 출금의 해시를 그것으로 되돌린다. */
+    private fun finish(w: WithdrawalView, to: WithdrawalStatus, minedHash: String): Boolean = tx.execute {
         val locked = store.lock(w.id) ?: return@execute false
         if (locked.status != WithdrawalStatus.SIGNED && locked.status != WithdrawalStatus.SENT) return@execute false
         check(store.changeStatus(locked.id, locked.status, to))
-        val done = locked.copy(status = to)
+        if (locked.txHash != minedHash) store.restoreHash(locked.id, locked.txHash!!, minedHash)
+        val done = locked.copy(status = to, txHash = minedHash)
         val handler = handlers.of(locked.source)
         if (to == WithdrawalStatus.CONFIRMED) handler.onCompleted(done) else handler.onFailed(done)
         true
@@ -131,8 +135,8 @@ class WithdrawalWorker internal constructor(
 
     /** 3단계와 4단계의 전송. 저장된 서명 트랜잭션을 그대로 보낸다. */
     private fun broadcast(w: WithdrawalView): Boolean {
-        val raw = store.rawTransaction(w.id) ?: return false
-        val hash = w.txHash ?: return false
+        // 그 사이 운영자가 재전송해 바뀌었을 수 있으므로 서명 트랜잭션과 해시를 함께 읽는다.
+        val (raw, hash) = store.signedTransaction(w.id) ?: return false
         try {
             rpc.sendRawTransaction(raw)
         } catch (e: ChainRpcException) {
@@ -143,8 +147,7 @@ class WithdrawalWorker internal constructor(
                 return false
             }
         }
-        tx.executeWithoutResult { store.markSent(w.id) }
-        return true
+        return tx.execute { store.markSent(w.id, hash) }!!
     }
 
     /** 4단계. 잔액 안에서 요청 순서대로 서명하고 보낸다. 반환값은 (서명, 서명 후 전송, 잔액 대기) 건수다. */

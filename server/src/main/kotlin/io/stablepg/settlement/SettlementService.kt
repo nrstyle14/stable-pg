@@ -28,6 +28,9 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /** 정산 조회와 지급 재시도. 백오피스 API(WP-16)와 정산 조회 API가 쓴다. */
+/** 아직 지급이 끝나지 않은 정산의 건수와 지급액 합계. */
+data class PendingPayout(val count: Long, val amount: BigInteger)
+
 interface SettlementService {
     fun find(id: Long): SettlementView?
 
@@ -49,6 +52,12 @@ interface SettlementService {
 
     /** 정산 목록(ADM-06). 기준일·가맹점·상태로 거르고 ID 순으로 afterId 다음부터 limit건. */
     fun search(settleDate: LocalDate?, merchantId: Long?, status: SettlementStatus?, afterId: Long, limit: Int): List<SettlementView>
+
+    /**
+     * 정산 대기 금액(ADM-10). 금액이 정해졌지만 가맹점에 아직 지급되지 않은 정산(CONFIRMED, PAYOUT_REQUESTED, PAYOUT_FAILED, HELD)의 합계다.
+     * 계산 중(CALCULATED)이거나 이월된(CARRIED_OVER) 정산은 지급할 금액이 아니므로 뺀다.
+     */
+    fun pendingPayout(): PendingPayout
 
     /**
      * 보류 해제(STL-08). 승인된 해제 요청만 호출자의 트랜잭션 안에서 부른다. 요청 대상 정산이 아직 HELD여야 한다.
@@ -146,6 +155,8 @@ internal class DefaultSettlementService(
     @Transactional(readOnly = true)
     override fun search(settleDate: LocalDate?, merchantId: Long?, status: SettlementStatus?, afterId: Long, limit: Int): List<SettlementView> =
         store.search(settleDate, merchantId, status, afterId, limit)
+
+    override fun pendingPayout(): PendingPayout = store.pendingPayout()
 
     @Transactional(propagation = Propagation.MANDATORY)
     override fun release(settlementId: Long): List<Long> {

@@ -1,12 +1,15 @@
 package io.stablepg.chain.withdrawal
 
+import io.stablepg.chain.scanner.GasFees
 import io.stablepg.common.config.StablePgProperties
 import org.springframework.core.env.Environment
 import org.springframework.stereotype.Component
 import org.web3j.crypto.Credentials
 import org.web3j.crypto.Hash
 import org.web3j.crypto.RawTransaction
+import org.web3j.crypto.TransactionDecoder
 import org.web3j.crypto.TransactionEncoder
+import org.web3j.crypto.transaction.type.Transaction1559
 import org.web3j.utils.Numeric
 import java.math.BigInteger
 
@@ -24,7 +27,7 @@ internal data class TransferCall(
 )
 
 /**
- * 수탁 지갑(설계 8.5). VAULT_PRIVATE_KEY는 출금 워커만 읽는다(개발지시서 3장).
+ * 수탁 지갑(설계 8.5). VAULT_PRIVATE_KEY는 출금 워커와 운영자의 재전송([WithdrawalResendService])만 쓴다(개발지시서 3장).
  * 값은 32바이트 개인키를 16진수로 적은 값이다. 키에서 나온 주소가 VAULT_ADDRESS와 다르면 기동하지 않는다.
  * 서명하는 트랜잭션은 토큰 컨트랙트의 transfer 호출 하나뿐이다. 값은 로그와 예외 메시지에 남기지 않는다.
  */
@@ -49,10 +52,26 @@ internal class VaultWallet(environment: Environment, properties: StablePgPropert
         TRANSFER_SELECTOR + to.lowercase().removePrefix("0x").padStart(64, '0') + amount.toString(16).padStart(64, '0')
 
     fun signTransfer(call: TransferCall): SignedWithdrawal {
-        val raw = RawTransaction.createTransaction(
+        return sign(RawTransaction.createTransaction(
             chainId, BigInteger.valueOf(call.nonce), call.gasLimit, token, BigInteger.ZERO, transferData(call.to, call.amount),
             call.maxPriorityFeePerGas, call.maxFeePerGas,
-        )
+        ))
+    }
+
+    /** 서명해 둔 트랜잭션의 수수료. */
+    fun feesOf(raw: String): GasFees = decode(raw).let { GasFees(it.maxPriorityFeePerGas, it.maxFeePerGas) }
+
+    /** 서명해 둔 트랜잭션에서 수수료만 바꿔 다시 서명한다. nonce, 받는 주소, 금액, 가스 한도는 그대로다. */
+    fun resign(raw: String, fees: GasFees): SignedWithdrawal {
+        val old = decode(raw)
+        return sign(RawTransaction.createTransaction(
+            chainId, old.nonce, old.gasLimit, old.to, old.value, old.data, fees.maxPriorityFeePerGas, fees.maxFeePerGas,
+        ))
+    }
+
+    private fun decode(raw: String): Transaction1559 = TransactionDecoder.decode(raw).transaction as Transaction1559
+
+    private fun sign(raw: RawTransaction): SignedWithdrawal {
         val signed = TransactionEncoder.signMessage(raw, credentials)
         return SignedWithdrawal(Numeric.toHexString(signed), Numeric.toHexString(Hash.sha3(signed)).lowercase())
     }

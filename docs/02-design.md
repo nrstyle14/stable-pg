@@ -248,6 +248,8 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | POST | /admin/v1/batch/jobs/{jobName}/run | 기준일을 지정해 수동 실행 | 운영자 | ADM-07 |
 | POST | /admin/v1/batch/executions/{id}/restart | 실패한 실행 재시작 | 운영자 | ADM-07 |
 | POST | /admin/v1/batch/executions/{id}/abandon | 멈춘 실행을 FAILED로 정리(9.2) | 승인자 | ADM-07 |
+| GET | /admin/v1/withdrawals | 오래 확정되지 않은 출금 목록(8.5) | 운영자 | CHN-07 |
+| POST | /admin/v1/withdrawals/{id}/resend | 같은 nonce로 수수료를 올려 재전송 | 운영자 | CHN-07 |
 | GET | /admin/v1/dlq | DLQ 이벤트 목록 | 운영자 | ADM-08 |
 | POST | /admin/v1/dlq/{eventId}/reprocess | DLQ 이벤트 재처리 | 운영자 | ADM-08 |
 | GET | /admin/v1/merchants | 가맹점 목록 | 운영자 | ADM-09 |
@@ -274,6 +276,8 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 | {토픽}.dlq | 원본과 동일 | 재시도 한도를 넘긴 이벤트 |
 
 환불 이벤트는 결제와 같은 키를 사용해 한 결제의 승인과 환불 순서를 보장한다(EVT-04).
+
+DLQ 토픽의 보관 기간은 30일이다(stablepg.event.dlq-retention-days). 백오피스의 DLQ 목록은 이 토픽을 읽으므로, 보관 기간이 지난 이벤트는 조회하거나 재처리할 수 없다. 이미 있는 토픽도 기동할 때 이 값으로 맞춘다.
 
 ### 7.2 이벤트 형식
 
@@ -369,7 +373,12 @@ reason은 선택값이며 200자까지 refund.reason에 저장한다. 같은 멱
 5. 스캐너가 WITHDRAWAL 전송을 확정하면 CONFIRMED로 바꾸고 REFUND\_COMPLETED, PAYOUT\_COMPLETED, SUSPENSE\_REFUND\_COMPLETED 중 원천에 맞는 분개를 기록한다.
 6. 영수증이 실패로 확정되면 FAILED로 바꾸고 실패 분개를 기록한다.
    정산 지급 재시도와 불일치 환불 재시도는 같은 출금 행을 FAILED에서 REQUESTED로 되돌리고 서명 트랜잭션, nonce, 해시를 지워 새로 서명하게 한다. 원천 1건에 출금 행은 계속 1건이다.
-7. 일정 시간 확정되지 않은 SENT 건은 운영자 확인 대상으로 올린다. 같은 nonce로 수수료를 올려 재전송하는 기능은 3단계에서 구현한다(CHN-07).
+7. 마지막 상태 변경 뒤 일정 시간(기본 10분) 확정되지 않은 출금은 운영자 확인 대상으로 올린다(CHN-07). 운영자는 서명이 있는 SIGNED, SENT 건을 같은 nonce로 수수료를 올려 재전송할 수 있다. 수수료를 올리는 재전송은 운영자가 실행했을 때만 한다.
+   - 우선 수수료와 최대 수수료는 각각 이전 값의 112.5%와 현재 네트워크 추정값 중 큰 값이다. 받는 주소, 금액, 가스 한도는 그대로다.
+   - 재전송 수수료에는 가스당 상한이 있다(stablepg.withdrawal.resend-max-fee-gwei, 기본 10 gwei). 네트워크 추정값이 상한보다 크면 상한까지만 올리고, 이전 값의 112.5%가 상한을 넘으면 재전송을 거부한다.
+   - 이전 해시를 withdrawal\_tx에 옮기고 새 서명 트랜잭션과 해시를 SIGNED로 저장해 커밋한다. 전송은 출금 워커가 3, 4번과 같이 저장된 트랜잭션으로 한다.
+   - nonce가 이미 블록에 들어갔으면 재전송을 거부한다. 재전송한 출금은 다시 일정 시간이 지나야 또 재전송할 수 있다.
+   - 같은 nonce의 트랜잭션은 하나만 블록에 들어간다. 확정 처리는 현재 해시와 이전 해시를 모두 확인하고, 이전 트랜잭션이 들어갔으면 그 해시를 withdrawal.tx\_hash로 되돌린다. 대사도 이전 해시로 출금을 찾는다.
 
 ### 8.6 RPC 장애 대응
 

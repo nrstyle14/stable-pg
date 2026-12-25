@@ -2,12 +2,12 @@
 
 ## 1. 개요와 표기 규칙
 
-StablePG는 MySQL 8(InnoDB)에 23개 테이블을 둔다. 이 문서는 [StablePG 설계 문서](02-design.md)에서 데이터 모델을 분리한 것으로, ERD 5장과 관계 정의, 전체 DDL, 인덱스 설계 근거를 담는다.
+StablePG는 MySQL 8(InnoDB)에 24개 테이블을 둔다. 이 문서는 [StablePG 설계 문서](02-design.md)에서 데이터 모델을 분리한 것으로, ERD 5장과 관계 정의, 전체 DDL, 인덱스 설계 근거를 담는다.
 
 | 영역 | 테이블 | ERD |
 | --- | --- | --- |
 | 가맹점·결제 | merchant, payment, payment\_status\_history, refund | 2장 |
-| 체인 | chain\_transfer, sweep, withdrawal, scanned\_block, scan\_cursor, wallet\_nonce | 3장 |
+| 체인 | chain\_transfer, sweep, withdrawal, withdrawal\_tx, scanned\_block, scan\_cursor, wallet\_nonce | 3장 |
 | 원장·정산 | ledger\_txn, ledger\_entry, settlement, settlement\_item | 4장 |
 | 대사 | recon\_run, recon\_mismatch | 5장 |
 | 이벤트·운영 | outbox\_event, processed\_event, webhook\_delivery, daily\_merchant\_stat, admin\_user, approval\_request, audit\_log | 6장 |
@@ -110,6 +110,7 @@ erDiagram
     payment ||--o{ sweep : "payment_id"
     refund ||..o| withdrawal : "source_id (source_type=REFUND)"
     settlement ||..o| withdrawal : "source_id (source_type=SETTLEMENT)"
+    withdrawal ||--o{ withdrawal_tx : "withdrawal_id"
 
     payment {
         BIGINT id PK "ERD 1"
@@ -159,6 +160,12 @@ erDiagram
         DATETIME(6) created_at
         DATETIME(6) updated_at
     }
+    withdrawal_tx {
+        BIGINT id PK
+        BIGINT withdrawal_id FK
+        CHAR(66) tx_hash UK
+        DATETIME(6) created_at
+    }
     scanned_block {
         BIGINT block_number PK
         CHAR(66) block_hash
@@ -176,7 +183,7 @@ erDiagram
     }
 ```
 
-chain\_transfer.payment\_id는 입금이 결제와 매칭된 뒤에 채워지므로 NULL을 허용한다. withdrawal.source\_id는 source\_type이 REFUND이면 refund.id를, SETTLEMENT이면 settlement.id를 가리키며 원천 1건에 출금은 최대 1건이다.
+chain\_transfer.payment\_id는 입금이 결제와 매칭된 뒤에 채워지므로 NULL을 허용한다. withdrawal.source\_id는 source\_type이 REFUND이면 refund.id를, SETTLEMENT이면 settlement.id를 가리키며 원천 1건에 출금은 최대 1건이다. withdrawal\_tx는 수수료를 올려 재전송하면서 withdrawal.tx\_hash에서 밀려난 같은 nonce의 다른 트랜잭션 해시다. 어느 쪽이 블록에 들어갈지 알 수 없으므로 확정 처리와 대사가 함께 찾는다. 한 번도 재전송하지 않은 출금에는 행이 없다.
 
 ## 4. ERD 3: 원장·정산
 
@@ -405,6 +412,7 @@ processed\_event와 webhook\_delivery는 outbox\_event의 id가 아니라 event\
 | refund.id | settlement\_item.item\_id | 1:0..1 | 불가 | item\_type이 REFUND일 때 |
 | settlement.id | settlement\_item.settlement\_id | 1:N | 불가 |  |
 | settlement.id | withdrawal.source\_id | 1:0..1 | 불가 | source\_type이 SETTLEMENT일 때. 이월·보류 건은 출금 없음 |
+| withdrawal.id | withdrawal\_tx.withdrawal\_id | 1:N | 불가 | 수수료를 올려 재전송한 출금만. 실패한 출금을 새 nonce로 재시도하면 지운다 |
 | ledger\_txn.id | ledger\_entry.txn\_id | 1:N | 불가 | 한 묶음에 2행 이상, 차변 합과 대변 합이 같음 |
 | payment.id, refund.id, settlement.id, sweep.id, recon\_mismatch.id | ledger\_txn.ref\_id | 1:N | 불가 | ref\_type으로 대상 테이블을 구분. 원인 1건에 분개 이름별로 1묶음. 정산 지급 분개, 불일치 환불 분개, 결제 승인·취소 분개만 회차(attempt)마다 1묶음 |
 | chain\_transfer.id | recon\_mismatch.chain\_transfer\_id | 1:N | 허용 |  |
@@ -421,7 +429,7 @@ processed\_event와 webhook\_delivery는 outbox\_event의 id가 아니라 event\
 | --- | --- | --- |
 | payment.deposit\_address | chain\_transfer.to\_address | 입금 전송을 결제와 매칭 |
 | payment.deposit\_address | sweep.deposit\_address | 수집 대상 주소 확인 |
-| withdrawal.tx\_hash, sweep.tx\_hash | chain\_transfer.tx\_hash | 출금·수집 전송의 확정 확인 |
+| withdrawal.tx\_hash, withdrawal\_tx.tx\_hash, sweep.tx\_hash | chain\_transfer.tx\_hash | 출금·수집 전송의 확정 확인 |
 | chain\_transfer.block\_number | scanned\_block.block\_number | 리오그 시 무효화할 전송 범위 결정 |
 | approval\_request.target\_type, target\_id | refund, settlement, merchant | 승인 대상 조회 |
 | audit\_log.target\_type, target\_id | 변경된 테이블 | 감사 대상 조회 |
@@ -568,6 +576,15 @@ CREATE TABLE withdrawal (
   KEY ix_withdrawal_tx (tx_hash)
 );
 
+CREATE TABLE withdrawal_tx (              -- 수수료를 올려 재전송하면서 밀려난 해시
+  id             BIGINT PRIMARY KEY AUTO_INCREMENT,
+  withdrawal_id  BIGINT NOT NULL,
+  tx_hash        CHAR(66) NOT NULL,
+  created_at     DATETIME(6) NOT NULL,
+  UNIQUE KEY uk_withdrawal_tx_hash (tx_hash),
+  KEY ix_withdrawal_tx_withdrawal (withdrawal_id)
+);
+
 CREATE TABLE scanned_block (              -- 리오그 탐지용, 최근 구간만 보관
   block_number  BIGINT PRIMARY KEY,
   block_hash    CHAR(66) NOT NULL,
@@ -626,7 +643,8 @@ CREATE TABLE settlement (
   created_at       DATETIME(6) NOT NULL,
   updated_at       DATETIME(6) NOT NULL,
   UNIQUE KEY uk_settlement (merchant_id, settle_date),
-  KEY ix_settlement_date (settle_date, status)
+  KEY ix_settlement_date (settle_date, status),
+  KEY ix_settlement_status (status)
 );
 
 CREATE TABLE settlement_item (
@@ -779,6 +797,7 @@ CREATE TABLE audit_log (
 | refund (merchant\_id, idempotency\_key) | 같은 환불 요청의 중복 접수 | PAY-09 |
 | chain\_transfer (tx\_hash, log\_index) | 같은 전송 로그의 중복 수집 | NFR-02 |
 | withdrawal (source\_type, source\_id) | 환불·정산 1건에 출금이 두 번 만들어지는 것 | CHN-06 |
+| withdrawal\_tx (tx\_hash) | 같은 트랜잭션 해시가 두 출금에 이어지는 것 | CHN-07 |
 | ledger\_txn (txn\_type, ref\_type, ref\_id) | 같은 원인의 분개가 두 번 기록되는 것 | NFR-02 |
 | settlement (merchant\_id, settle\_date) | 같은 기준일 정산의 중복 생성 | STL-05 |
 | settlement\_item (item\_type, item\_id) | 결제·환불 1건이 두 정산에 들어가는 것 | STL-05, STL-06 |
@@ -805,10 +824,12 @@ CREATE TABLE audit_log (
 | chain\_transfer ix\_transfer\_payment (payment\_id) | 결제 상세의 온체인 전송 |  |
 | sweep ix\_sweep\_status (status), withdrawal ix\_withdrawal\_status (status) | 수집·출금 워커 | 처리 대기 건 |
 | withdrawal ix\_withdrawal\_tx (tx\_hash) | 출금 전송 확정 처리 |  |
+| withdrawal\_tx ix\_withdrawal\_tx\_withdrawal (withdrawal\_id) | 출금의 이전 해시까지 확정 확인 | 재전송한 출금 |
 | ledger\_txn ix\_ledger\_ref (ref\_type, ref\_id) | 결제 상세의 분개, 대사 |  |
 | ledger\_entry ix\_entry\_txn (txn\_id) | 분개 묶음 조회, 차대 합계 검증 |  |
 | ledger\_entry ix\_entry\_account (account\_code, merchant\_id, created\_at) | 계정 잔액, 정산 검증, 집계 검증 | 계정·가맹점별 기간 합계 |
 | settlement ix\_settlement\_date (settle\_date, status) | 백오피스 정산 목록 |  |
+| settlement ix\_settlement\_status (status) | 대시보드의 정산 대기 금액 | 지급이 끝나지 않은 상태의 행 |
 | settlement\_item ix\_item\_settlement (settlement\_id) | 정산 명세, 정산 합산 |  |
 | recon\_mismatch ix\_mismatch\_queue (status, type, created\_at) | 백오피스 불일치 큐 |  |
 | recon\_mismatch ix\_mismatch\_merchant (merchant\_id, status) | 미해결 불일치 가맹점의 정산 보류 |  |
@@ -821,4 +842,5 @@ CREATE TABLE audit_log (
 - 결제 1,000만 건에서 9.2의 조회가 의도한 인덱스를 타는지 실행 계획으로 확인하고, 튜닝 전후 수치를 기록한다(NFR-09).
 - 백오피스 결제 검색에서 트랜잭션 해시 조건은 chain\_transfer에서 payment\_id를 먼저 찾은 뒤 결제를 조회한다.
 - outbox\_event, processed\_event, scanned\_block은 보관 기간이 지난 행을 주기적으로 삭제해 크기를 일정하게 유지한다.
+- processed\_event의 보관 기간은 DLQ 토픽의 보관 기간(설계 7.1, 30일)보다 길어야 한다. 먼저 지우면 이미 처리한 이벤트가 DLQ 목록에 다시 나타나고, 재처리할 때 두 번 반영된다.
 - payment와 ledger\_entry는 단일 테이블로 시작한다. 측정 결과 필요하면 월 단위 파티셔닝을 검토한다.

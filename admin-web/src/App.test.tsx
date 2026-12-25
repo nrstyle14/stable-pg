@@ -277,3 +277,68 @@ it('가맹점은 바뀐 항목만 보내고, 재발급한 API 키는 닫으면 �
   await user.click(await button('닫기'))
   expect(screen.queryByText('one-time-value')).toBeNull()
 })
+
+it('TC-ADM-12 DLQ 이벤트를 조회하고 재처리하면 목록에서 빠지며, 본문을 읽을 수 없는 이벤트는 재처리할 수 없다', async () => {
+  const letter = {
+    position: '1:stablepg.payment:0:5', eventId: 'ev-1', type: 'payment.approved', topic: 'stablepg.payment', aggregateKey: 'PAY1',
+    consumerGroup: 'stat-aggregator', error: 'IllegalStateException: 집계 실패', body: '{"eventId":"ev-1"}', failedAt: '2026-12-15T00:00:00Z',
+  }
+  let items: unknown[] = [letter, { ...letter, position: '0:stablepg.payment:0:4', eventId: null, type: null, body: '깨진 본문' }]
+  routes['GET /dlq'] = () => page(items)
+  routes['POST /dlq/ev-1/reprocess'] = () => { items = items.slice(1); return { eventId: 'ev-1', topic: 'stablepg.payment', consumerGroups: ['stat-aggregator'] } }
+  const user = open('/dlq')
+  const [good, broken] = (await screen.findAllByRole('row')).slice(1)
+  for (const text of ['payment.approved', 'ev-1', 'stat-aggregator', '집계 실패', '2026-12-15 09:00:00']) expect(good!.textContent).toContain(text)
+  expect((await button('재처리', broken) as HTMLButtonElement).disabled).toBe(true)
+
+  await user.click(await button('재처리', good))
+  expect(sent('POST')).toHaveLength(0)
+  await user.click(await button('실행', await dialog()))
+  expect((await screen.findByRole('status')).textContent).toContain('다시 발행했습니다')
+  await user.click(await button('닫기'))
+  await waitFor(() => expect(screen.queryByText('ev-1')).toBeNull())
+  expect(sent('POST')).toHaveLength(1)
+})
+
+it('CHN-07 오래 확정되지 않은 출금을 보여 주고, 확인을 거쳐 재전송하며, 서명 전 출금은 비활성화한다', async () => {
+  const w = {
+    id: 31, sourceType: 'SETTLEMENT', sourceId: 5, toAddress: ADDRESS, amount: '297000000', nonce: 7, txHash: '0xold', status: 'SENT', attempt: 1,
+    resendCount: 0, resendable: true, createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:10Z',
+  }
+  let items = [w, { ...w, id: 32, nonce: null, txHash: null, status: 'REQUESTED', resendable: false }]
+  routes['GET /withdrawals'] = () => page(items)
+  routes['POST /withdrawals/31/resend'] = () => { items = items.slice(1); return { id: 31, nonce: 7, previousTxHash: '0xold', txHash: '0xnew' } }
+  const user = open('/withdrawals')
+  const [stuck, unsigned] = (await screen.findAllByRole('row')).slice(1)
+  for (const text of ['정산 지급 5', '297', '0xold', '전송됨']) expect(stuck!.textContent).toContain(text)
+  expect((await button('수수료 올려 재전송', unsigned) as HTMLButtonElement).disabled).toBe(true)
+
+  await user.click(await button('수수료 올려 재전송', stuck))
+  const d = await dialog()
+  expect(d.textContent).toContain('같은 nonce(7)')
+  expect(sent('POST')).toHaveLength(0)
+  await user.click(await button('실행', d))
+  expect((await within(d).findByRole('status')).textContent).toContain('0xnew')
+  await user.click(await button('닫기'))
+  await waitFor(() => expect(screen.queryByText('0xold')).toBeNull())
+})
+
+it('ADM-10 대시보드에 거래액, 불일치, 정산 대기 금액, 체인 지연을 보이고, 모르는 지연은 0으로 보이지 않는다', async () => {
+  const day = { date: '2026-12-15', approvedCount: 2, approvedAmount: '1234500000', refundedCount: 1, refundedAmount: '1000000' }
+  let chain: { chainLagBlocks: number | null; secondsSinceScan: number | null } = { chainLagBlocks: 4, secondsSinceScan: 2 }
+  routes['GET /dashboard/summary'] = () => ({
+    days: [day, { ...day, date: '2026-12-14', approvedAmount: '0' }], unresolvedMismatches: [{ type: 'OVERPAYMENT', count: 2 }, { type: 'LATE_DEPOSIT', count: 1 }],
+    pendingSettlementCount: 3, pendingSettlementAmount: '297000000', ...chain,
+  })
+  const user = open('/dashboard')
+  const value = async (name: string) => (await screen.findByText(name)).nextElementSibling!.textContent
+  expect(await value('오늘 거래액')).toBe('1,234.5 (2건)')
+  expect(await value('미해결 불일치')).toBe('3건')
+  expect(await value('정산 대기 금액')).toBe('297 (3건)')
+  expect(await value('체인 지연')).toBe('4블록')
+  expect(screen.getByRole('link', { name: '과다 입금' }).getAttribute('href')).toBe('/mismatches?type=OVERPAYMENT')
+
+  chain = { chainLagBlocks: null, secondsSinceScan: null }
+  await user.click(await button('새로고침'))
+  await waitFor(async () => expect(await value('체인 지연')).toBe('아직 모름'))
+})

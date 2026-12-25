@@ -4,7 +4,9 @@ import io.stablepg.common.trace.LogContext
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.kafka.clients.admin.NewTopic
 import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.common.config.TopicConfig
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.kafka.config.TopicBuilder
@@ -15,6 +17,7 @@ import org.springframework.kafka.listener.DeadLetterPublishingRecoverer
 import org.springframework.kafka.listener.DefaultErrorHandler
 import org.springframework.util.backoff.BackOff
 import org.springframework.util.backoff.BackOffExecution
+import java.time.Duration
 
 /**
  * 설계 7.1의 토픽과 DLQ 토픽, 설계 7.4의 재시도·DLQ 처리.
@@ -23,11 +26,15 @@ import org.springframework.util.backoff.BackOffExecution
 @Configuration
 class KafkaEventConfig {
 
-    /** 토픽 4개와 각각의 DLQ. DLQ는 원본과 같은 파티션 수로 만들어 같은 파티션 번호로 보낸다. */
+    /** 토픽 4개와 각각의 DLQ. DLQ는 원본과 같은 파티션 수로 만들어 같은 파티션 번호로 보내고, 보관 기간을 따로 둔다. */
     @Bean
-    fun stablePgTopics(): KafkaAdmin.NewTopics = KafkaAdmin.NewTopics(
-        *Topics.ALL.flatMap { listOf(topic(it), topic(Topics.dlqOf(it))) }.toTypedArray(),
-    )
+    fun stablePgTopics(@Value("\${stablepg.event.dlq-retention-days}") dlqRetentionDays: Long): KafkaAdmin.NewTopics {
+        require(dlqRetentionDays > 0) { "stablepg.event.dlq-retention-days는 양수여야 합니다" }
+        val retention = TopicConfig.RETENTION_MS_CONFIG to Duration.ofDays(dlqRetentionDays).toMillis().toString()
+        return KafkaAdmin.NewTopics(
+            *Topics.ALL.flatMap { listOf(topic(it), topic(Topics.dlqOf(it), mapOf(retention))) }.toTypedArray(),
+        )
+    }
 
     /**
      * 처리 실패 시 1초, 5초, 30초 뒤 다시 처리한다. 세 번 다 실패하면 {토픽}.dlq의 같은 파티션으로 보내고
@@ -51,7 +58,8 @@ class KafkaEventConfig {
         }
     }
 
-    private fun topic(name: String): NewTopic = TopicBuilder.name(name).partitions(PARTITIONS).replicas(REPLICAS).build()
+    private fun topic(name: String, configs: Map<String, String> = emptyMap()): NewTopic =
+        TopicBuilder.name(name).partitions(PARTITIONS).replicas(REPLICAS).configs(configs).build()
 
     companion object {
         private val log = LoggerFactory.getLogger(KafkaEventConfig::class.java)

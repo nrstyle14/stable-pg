@@ -155,6 +155,12 @@ internal class SettlementStore(private val jdbc: JdbcTemplate, private val clock
         return jdbc.query("$SELECT WHERE ${where.joinToString(" AND ")} ORDER BY id LIMIT ?", ::map, *(args + limit).toTypedArray())
     }
 
+    /** ix_settlement_status를 탄다. */
+    fun pendingPayout(): PendingPayout = jdbc.queryForObject(
+        "SELECT COUNT(*), COALESCE(SUM(payout_amount), 0) FROM settlement WHERE status IN ('CONFIRMED', 'PAYOUT_REQUESTED', 'PAYOUT_FAILED', 'HELD')",
+        { rs, _ -> PendingPayout(rs.getLong(1), rs.getBigDecimal(2).toBigIntegerExact()) },
+    )!!
+
     /** 가맹점의 HELD 정산 ID. uk_settlement의 가맹점 구간을 탄다. */
     fun heldIds(merchantId: Long): List<Long> =
         jdbc.queryForList("SELECT id FROM settlement WHERE merchant_id = ? AND status = 'HELD' ORDER BY id", Long::class.java, merchantId)

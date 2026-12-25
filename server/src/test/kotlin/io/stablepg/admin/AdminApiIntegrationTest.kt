@@ -2,6 +2,7 @@ package io.stablepg.admin
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import io.stablepg.chain.scanner.ScanLagMonitor
 import io.stablepg.common.Ulid
 import io.stablepg.ledger.Journals
 import io.stablepg.ledger.LedgerService
@@ -43,6 +44,7 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
     @Autowired lateinit var mismatches: MismatchService
     @Autowired lateinit var ledger: LedgerService
     @Autowired lateinit var audit: AuditLogService
+    @Autowired lateinit var scanLag: ScanLagMonitor
     @Autowired lateinit var jdbc: JdbcTemplate
     @Autowired lateinit var transactionManager: PlatformTransactionManager
 
@@ -78,6 +80,9 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
             HttpMethod.GET to "/admin/v1/batch/executions",
             HttpMethod.GET to "/admin/v1/merchants",
             HttpMethod.GET to "/admin/v1/approvals/mine",
+            HttpMethod.GET to "/admin/v1/withdrawals",
+            HttpMethod.GET to "/admin/v1/dlq",
+            HttpMethod.GET to "/admin/v1/dashboard/summary",
         )
         val approverEndpoints = listOf(
             HttpMethod.GET to "/admin/v1/approvals",
@@ -92,6 +97,8 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
             HttpMethod.POST to "/admin/v1/batch/jobs/settlementJob/run",
             HttpMethod.PATCH to "/admin/v1/merchants/1",
             HttpMethod.POST to "/admin/v1/merchants/1/api-keys/rotate",
+            HttpMethod.POST to "/admin/v1/withdrawals/1/resend",
+            HttpMethod.POST to "/admin/v1/dlq/${java.util.UUID.randomUUID()}/reprocess",
         )
 
         (operatorEndpoints + approverEndpoints + changing).forEach { (method, path) ->
@@ -133,6 +140,49 @@ class AdminApiIntegrationTest : IntegrationTestSupport() {
         val gone = api.get(admin.token, "/admin/v1/merchants")
         assertThat(gone.statusCode.value()).isEqualTo(401)
         assertThat(api.code(gone)).isEqualTo("UNAUTHORIZED")
+    }
+
+    @Test
+    fun `ADM-10 대시보드 요약은 일별 거래액, 미해결 불일치, 정산 대기 금액, 체인 지연을 함께 준다`() {
+        val (m, _) = merchant()
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))
+        val day = today.minusDays(3)
+        fun summary(): JsonNode = api.get(operator.token, "/admin/v1/dashboard/summary").let {
+            assertThat(it.statusCode.value()).isEqualTo(200)
+            api.read(it)
+        }
+        fun of(s: JsonNode, date: java.time.LocalDate) = s["days"].single { it["date"].asText() == date.toString() }
+        fun amount(node: JsonNode) = node.also { assertThat(it.isTextual).isTrue() }.asText().toBigInteger()
+        fun mismatchCount(s: JsonNode) = s["unresolvedMismatches"].sumOf { it["count"].asLong() }
+
+        scanLag.observe(1_000, 990)
+        val before = summary()
+        assertThat(before["days"].map { it["date"].asText() }).containsExactlyElementsOf((0L until 7).map { today.minusDays(it).toString() })
+
+        jdbc.update("INSERT INTO daily_merchant_stat VALUES (?, ?, 3, 30000000, 1, 5000000, 250000)", day, m)
+        // 지급이 끝나지 않은 정산만 더한다. 계산 중, 지급 완료, 이월은 빼야 한다.
+        listOf("CONFIRMED", "PAYOUT_REQUESTED", "PAYOUT_FAILED", "HELD", "CALCULATED", "PAID", "CARRIED_OVER").forEachIndexed { i, status ->
+            jdbc.update(
+                """
+                INSERT INTO settlement (merchant_id, settle_date, approved_amount, refunded_amount, fee_amount, carry_in_amount, payout_amount, status, created_at, updated_at)
+                VALUES (?, ?, 0, 0, 0, 0, ?, ?, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                """.trimIndent(),
+                m, java.time.LocalDate.of(2001, 1, 1).plusDays(i.toLong()), 1L shl i, status,
+            )
+        }
+        try {
+            val after = summary()
+            assertThat(of(after, day)["approvedCount"].asLong() - of(before, day)["approvedCount"].asLong()).isEqualTo(3)
+            assertThat(amount(of(after, day)["approvedAmount"]) - amount(of(before, day)["approvedAmount"])).isEqualTo(30_000_000.toBigInteger())
+            assertThat(amount(of(after, day)["refundedAmount"]) - amount(of(before, day)["refundedAmount"])).isEqualTo(5_000_000.toBigInteger())
+            assertThat(after["pendingSettlementCount"].asLong() - before["pendingSettlementCount"].asLong()).isEqualTo(4)
+            assertThat(amount(after["pendingSettlementAmount"]) - amount(before["pendingSettlementAmount"])).isEqualTo(15.toBigInteger())
+            assertThat(mismatchCount(after)).isEqualTo(mismatches.countUnresolved().values.sum())
+            assertThat(after["chainLagBlocks"].asLong()).isEqualTo(scanLag.lagBlocks())
+        } finally {
+            jdbc.update("DELETE FROM daily_merchant_stat WHERE merchant_id = ?", m)
+            jdbc.update("DELETE FROM settlement WHERE merchant_id = ?", m)
+        }
     }
 
     @Test

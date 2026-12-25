@@ -14,6 +14,9 @@ spring:
       enable-auto-commit: false
       auto-offset-reset: earliest
       isolation-level: read_committed
+    admin:
+      # 이미 있는 토픽의 설정도 KafkaEventConfig에 적은 값(DLQ 보관 기간)으로 맞춘다.
+      modify-topic-configs: true
     listener:
       ack-mode: manual_immediate
   application:
@@ -122,8 +125,14 @@ stablepg:
     recon-cutoff-margin-blocks: 60
     # sampleDataJob의 파티션 수(거래 번호 범위로 나눈다)
     sample-partitions: 4
+  event:
+    # DLQ 토픽 보관 일수(설계 7.1). processed_event를 정리하게 되면 그 보관 기간은 이보다 길어야 한다(DB 설계 9.3).
+    dlq-retention-days: 30
+  withdrawal:
+    # 운영자가 출금을 재전송할 때 올릴 수 있는 가스당 최대 수수료(gwei, 설계 8.5의 7번). 처음 보낼 때의 수수료에는 적용하지 않는다.
+    resend-max-fee-gwei: 10
   metrics:
-    # 이 시간보다 오래 REQUESTED·SIGNED·SENT에 머문 출금을 멈춘 출금으로 센다(설계 8.5의 7번, 10.3).
+    # 이 시간보다 오래 REQUESTED·SIGNED·SENT에 머문 출금을 멈춘 출금으로 센다(설계 8.5의 7번, 10.3). 백오피스의 출금 확인 목록과 재전송 조건도 같은 값을 쓴다.
     withdrawal-stuck-minutes: 10
     # 이 시간보다 오래 진행 중(STARTING·STARTED)인 배치 실행을 멈춘 실행으로 센다(설계 9.2, 10.3). 정산 목표 10분(NFR-08)의 세 배다.
     batch-stalled-minutes: 30

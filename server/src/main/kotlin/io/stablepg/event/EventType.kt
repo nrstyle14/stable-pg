@@ -9,7 +9,9 @@ object Topics {
 
     val ALL: List<String> = listOf(CHAIN_TRANSFER, PAYMENT, SETTLEMENT, RECON)
 
-    fun dlqOf(topic: String): String = "$topic.dlq"
+    const val DLQ_SUFFIX = ".dlq"
+
+    fun dlqOf(topic: String): String = topic + DLQ_SUFFIX
 }
 
 /**

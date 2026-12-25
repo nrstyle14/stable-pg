@@ -4,17 +4,21 @@ import { api, sessionStore } from './api'
 import { label, ROLE } from './labels'
 import { Approvals } from './pages/Approvals'
 import { Batches } from './pages/Batches'
+import { Dashboard } from './pages/Dashboard'
+import { Dlq } from './pages/Dlq'
 import { Merchants } from './pages/Merchants'
 import { Mismatches } from './pages/Mismatches'
 import { PaymentDetailPage } from './pages/PaymentDetail'
 import { Payments } from './pages/Payments'
 import { SettlementDetailPage } from './pages/SettlementDetail'
 import { Settlements } from './pages/Settlements'
+import { Withdrawals } from './pages/Withdrawals'
 import { ErrorBox, text, useSession } from './ui'
 
 const MENU = [
   ['/payments', '결제'], ['/approvals', '승인 대기'], ['/mismatches', '불일치'],
   ['/settlements', '정산'], ['/batches', '배치'], ['/merchants', '가맹점'],
+  ['/withdrawals', '출금 확인'], ['/dlq', 'DLQ'], ['/dashboard', '대시보드'],
 ] as const
 
 export function App() {
@@ -38,6 +42,9 @@ export function App() {
           <Route path="/settlements/:id" element={<SettlementDetailPage />} />
           <Route path="/batches" element={<Batches />} />
           <Route path="/merchants" element={<Merchants />} />
+          <Route path="/withdrawals" element={<Withdrawals />} />
+          <Route path="/dlq" element={<Dlq />} />
+          <Route path="/dashboard" element={<Dashboard />} />
           <Route path="*" element={<Navigate to="/payments" replace />} />
         </Routes>
       </main>

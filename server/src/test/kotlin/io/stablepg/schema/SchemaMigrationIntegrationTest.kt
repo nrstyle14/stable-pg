@@ -11,7 +11,7 @@ import java.io.File
 /**
  * WP-02 스키마 검증. 마이그레이션을 적용한 스키마가 docs/03-database.md와 일치하는지 확인한다.
  *
- * 1. 테이블 23개, 유일 제약, 인덱스를 DB 설계 8장에서 옮겨 적은 기대값과 비교한다.
+ * 1. 테이블 24개, 유일 제약, 인덱스를 DB 설계 8장에서 옮겨 적은 기대값과 비교한다.
  * 2. DB 설계 문서의 DDL을 별도 스키마에 그대로 실행하고, 두 스키마의 컬럼·키·인덱스 정의를 통째로 비교한다.
  */
 class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
@@ -22,18 +22,18 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
     private val schema = "test"
 
     @Test
-    fun `마이그레이션 10개가 모두 성공으로 기록된다`() {
+    fun `마이그레이션 12개가 모두 성공으로 기록된다`() {
         val rows = jdbc.queryForList(
             "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
         )
 
-        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10")
+        assertThat(rows.map { it["version"] }).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
         assertThat(rows.map { it["success"] }).containsOnly(true)
     }
 
     @Test
-    fun `업무 테이블은 DB 설계의 23개와 정확히 같다`() {
-        assertThat(businessTables()).containsExactlyInAnyOrderElementsOf(EXPECTED_TABLES).hasSize(23)
+    fun `업무 테이블은 DB 설계의 24개와 정확히 같다`() {
+        assertThat(businessTables()).containsExactlyInAnyOrderElementsOf(EXPECTED_TABLES).hasSize(24)
     }
 
     @Test
@@ -83,7 +83,7 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
 
         val migrated = describe(jdbc, schema)
 
-        assertThat(migrated.filter { it.startsWith("table ") }).hasSize(23)
+        assertThat(migrated.filter { it.startsWith("table ") }).hasSize(24)
         assertThat(migrated).isEqualTo(describe(docJdbc, DOC_SCHEMA))
     }
 
@@ -146,7 +146,7 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
 
         val EXPECTED_TABLES = listOf(
             "merchant", "payment", "payment_status_history", "refund",
-            "chain_transfer", "sweep", "withdrawal", "scanned_block", "scan_cursor", "wallet_nonce",
+            "chain_transfer", "sweep", "withdrawal", "withdrawal_tx", "scanned_block", "scan_cursor", "wallet_nonce",
             "ledger_txn", "ledger_entry", "settlement", "settlement_item",
             "recon_run", "recon_mismatch",
             "outbox_event", "processed_event", "webhook_delivery", "daily_merchant_stat",
@@ -174,6 +174,7 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
             ("refund" to "uk_refund_idem") to listOf("merchant_id", "idempotency_key"),
             ("chain_transfer" to "uk_transfer_log") to listOf("tx_hash", "log_index"),
             ("withdrawal" to "uk_withdrawal_source") to listOf("source_type", "source_id"),
+            ("withdrawal_tx" to "uk_withdrawal_tx_hash") to listOf("tx_hash"),
             ("ledger_txn" to "uk_ledger_txn") to listOf("txn_type", "ref_type", "ref_id", "attempt"),
             ("settlement" to "uk_settlement") to listOf("merchant_id", "settle_date"),
             ("settlement_item" to "uk_item") to listOf("item_type", "item_id"),
@@ -201,10 +202,12 @@ class SchemaMigrationIntegrationTest : IntegrationTestSupport() {
             ("sweep" to "ix_sweep_status") to listOf("status"),
             ("withdrawal" to "ix_withdrawal_status") to listOf("status"),
             ("withdrawal" to "ix_withdrawal_tx") to listOf("tx_hash"),
+            ("withdrawal_tx" to "ix_withdrawal_tx_withdrawal") to listOf("withdrawal_id"),
             ("ledger_txn" to "ix_ledger_ref") to listOf("ref_type", "ref_id"),
             ("ledger_entry" to "ix_entry_txn") to listOf("txn_id"),
             ("ledger_entry" to "ix_entry_account") to listOf("account_code", "merchant_id", "created_at"),
             ("settlement" to "ix_settlement_date") to listOf("settle_date", "status"),
+            ("settlement" to "ix_settlement_status") to listOf("status"),
             ("settlement_item" to "ix_item_settlement") to listOf("settlement_id"),
             ("recon_run" to "ix_recon_date") to listOf("recon_date"),
             ("recon_mismatch" to "ix_mismatch_queue") to listOf("status", "type", "created_at"),

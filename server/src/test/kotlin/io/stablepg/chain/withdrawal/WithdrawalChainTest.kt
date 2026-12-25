@@ -1,6 +1,16 @@
 package io.stablepg.chain.withdrawal
 
 import io.micrometer.core.instrument.MeterRegistry
+import io.stablepg.admin.AdminAccountService
+import io.stablepg.admin.AdminPrincipal
+import io.stablepg.admin.AdminRole
+import io.stablepg.admin.AuditLogService
+import io.stablepg.chain.scanner.ChainRpcClient
+import io.stablepg.chain.scanner.GasFees
+import io.stablepg.settlement.SettlementService
+import io.stablepg.support.AdminApi
+import org.junit.jupiter.api.AfterEach
+import org.springframework.boot.test.web.client.TestRestTemplate
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
@@ -15,7 +25,9 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import java.math.BigDecimal
 import java.math.BigInteger
+import java.time.Clock
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -35,7 +47,22 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
     @Autowired lateinit var meters: MeterRegistry
     @Autowired lateinit var paymentDirectory: DepositAddressDirectory
 
+    @Autowired lateinit var settlements: SettlementService
+    @Autowired lateinit var rest: TestRestTemplate
+    @Autowired lateinit var accounts: AdminAccountService
+    @Autowired lateinit var audit: AuditLogService
+    @Autowired lateinit var clock: Clock
+
+    private val api by lazy { AdminApi(rest, accounts) }
+    private val admin by lazy { api.newAdmin(AdminRole.OPERATOR) }
+
     private var merchantId = 0L
+
+    /** 재전송 테스트가 블록 자동 생성을 끈다. 노드는 모든 체인 테스트가 같이 쓰므로 실패해도 되돌린다. */
+    @AfterEach
+    fun restoreAutomine() {
+        anvil.rpc("evm_setAutomine", true)
+    }
 
     @BeforeEach
     fun setUp() {
@@ -263,7 +290,217 @@ class WithdrawalChainTest : WithdrawalChainSupport() {
         jdbc.update("DELETE FROM withdrawal WHERE id = ?", first.id)
     }
 
+    @Test
+    fun `CHN-07 오래 확정되지 않은 출금은 확인 대상에 오르고, 워커는 수수료를 올리지 않으며, 운영자가 재전송하면 같은 nonce의 새 트랜잭션 하나만 확정된다`() {
+        fundVault(3_000_000)
+        val startNonce = anvil.nonce(vault)
+        val w = request(3_000_000)
+        val worker = newWorker()
+        sendWithoutMining(worker)
+        val first = withdrawalStore.find(w.id)!!
+        val firstRaw = withdrawalStore.rawTransaction(w.id)!!
+        assertThat(stuckIds()).doesNotContain(w.id)
+
+        makeStuck(w.id)
+        val listed = stuckRow(w.id)!!
+        assertThat(listed["status"].asText()).isEqualTo("SENT")
+        assertThat(listed["amount"].asText()).isEqualTo("3000000")
+        assertThat(listed["resendable"].asBoolean()).isTrue()
+
+        // 오래 멈춰 있어도 워커 혼자서는 수수료를 올리거나 다시 서명하지 않는다.
+        repeat(3) { worker.runOnce() }
+        assertThat(withdrawalStore.rawTransaction(w.id)).isEqualTo(firstRaw)
+        assertThat(withdrawalStore.replacedHashes(w.id)).isEmpty()
+
+        val resent = resend(w.id)
+        assertThat(resent.statusCode.value()).isEqualTo(200)
+        val second = withdrawalStore.find(w.id)!!
+        assertThat(api.read(resent)["txHash"].asText()).isEqualTo(second.txHash).isNotEqualTo(first.txHash)
+        assertThat(second.status).isEqualTo(WithdrawalStatus.SIGNED)
+        assertThat(second.nonce).isEqualTo(startNonce).isEqualTo(first.nonce)
+        assertThat(withdrawalStore.replacedHashes(w.id)).containsExactly(first.txHash)
+        val before = wallet.feesOf(firstRaw)
+        val after = wallet.feesOf(withdrawalStore.rawTransaction(w.id)!!)
+        assertThat(after.maxFeePerGas * BigInteger.TEN).isGreaterThanOrEqualTo(before.maxFeePerGas * BigInteger.valueOf(11))
+        assertThat(after.maxPriorityFeePerGas * BigInteger.TEN).isGreaterThanOrEqualTo(before.maxPriorityFeePerGas * BigInteger.valueOf(11))
+        assertThat(stuckIds()).doesNotContain(w.id)
+        assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = 'WITHDRAWAL_RESEND' AND target_type = 'WITHDRAWAL' AND target_id = ?",
+                Int::class.java, admin.id, w.id,
+            ),
+        ).isEqualTo(1)
+
+        assertThat(worker.runOnce().sent).isEqualTo(1)
+        settleAll(worker)
+        val done = withdrawalStore.find(w.id)!!
+        assertThat(done.status).isEqualTo(WithdrawalStatus.CONFIRMED)
+        assertThat(done.txHash).isEqualTo(second.txHash)
+        assertThat(rpc.receipt(first.txHash!!)).isNull()
+        assertPaidOnce(w, startNonce)
+    }
+
+    @Test
+    fun `CHN-07 재전송한 트랜잭션보다 이전 트랜잭션이 먼저 블록에 들어가면 이전 해시로 확정되고 출금은 1건이다`() {
+        fundVault(2_000_000)
+        val startNonce = anvil.nonce(vault)
+        val w = request(2_000_000)
+        sendWithoutMining(newWorker())
+        val old = withdrawalStore.find(w.id)!!.txHash!!
+        makeStuck(w.id)
+        assertThat(resend(w.id).statusCode.value()).isEqualTo(200)
+        val new = withdrawalStore.find(w.id)!!.txHash!!
+
+        // 새 트랜잭션이 노드에 닿기 전에 이전 트랜잭션이 블록에 들어간다.
+        assertThat(newWorker(unreachable()).runOnce().sent).isZero()
+        anvil.mine(CONFIRMATIONS + 1)
+        catchUp()
+        assertThat(newWorker().runOnce().confirmed).isEqualTo(1)
+
+        val done = withdrawalStore.find(w.id)!!
+        assertThat(done.status).isEqualTo(WithdrawalStatus.CONFIRMED)
+        assertThat(done.txHash).isEqualTo(old)
+        assertPaidOnce(w, startNonce)
+        // 대사는 어느 해시로든 이 출금을 한 번만 찾는다.
+        assertThat(withdrawals.findByTxHash(new)!!.id).isEqualTo(w.id)
+        assertThat(withdrawals.findByTxHashes(listOf(old, new)).map { it.id }).containsExactly(w.id)
+    }
+
+    @Test
+    fun `CHN-07 이전 트랜잭션이 실패로 확정되면 FAILED가 되고, 지급을 다시 요청하면 이전 해시에 걸리지 않고 확정된다`() {
+        fundVault(1_500_000)
+        val w = request(1_500_000)
+        sendWithoutMining(newWorker())
+        val old = withdrawalStore.find(w.id)!!.txHash!!
+        makeStuck(w.id)
+        assertThat(resend(w.id).statusCode.value()).isEqualTo(200)
+        withEmptyVault {
+            anvil.mine(CONFIRMATIONS + 1)
+            catchUp()
+            assertThat(newWorker(unreachable()).runOnce().failed).isEqualTo(1)
+        }
+        assertThat(withdrawalStore.find(w.id)!!.txHash).isEqualTo(old)
+        assertThat(settlementStatus(w.sourceId)).isEqualTo("PAYOUT_FAILED")
+        assertThat(journalCount("PAYOUT_FAILED", w.sourceId)).isEqualTo(1)
+
+        anvil.rpc("evm_setAutomine", true)
+        tx { settlements.retryPayout(w.sourceId) }
+        settleAll(newWorker())
+        assertThat(withdrawalStore.find(w.id)!!.status).isEqualTo(WithdrawalStatus.CONFIRMED)
+        assertThat(journalCount("PAYOUT_FAILED", w.sourceId)).isEqualTo(1)
+        assertThat(withdrawalTransfers(w.toAddress)).isEqualTo(1)
+    }
+
+    @Test
+    fun `CHN-07 같은 출금을 동시에 재전송하면 한 번만 되고 나머지는 거부된다`() {
+        fundVault(1_000_000)
+        val startNonce = anvil.nonce(vault)
+        val w = request(1_000_000)
+        val worker = newWorker()
+        sendWithoutMining(worker)
+        makeStuck(w.id)
+        check(admin.token.isNotEmpty()) // 로그인은 미리 해 둔다
+
+        val pool = Executors.newFixedThreadPool(8)
+        val go = CountDownLatch(1)
+        val futures = (1..8).map { pool.submit<Int> { go.await(); resend(w.id).statusCode.value() } }
+        go.countDown()
+        val codes = futures.map { it.get(60, TimeUnit.SECONDS) }
+        pool.shutdown()
+
+        assertThat(codes.count { it == 200 }).isEqualTo(1)
+        assertThat(codes.count { it == 409 }).isEqualTo(7)
+        assertThat(withdrawalStore.replacedHashes(w.id)).hasSize(1)
+        settleAll(worker)
+        assertPaidOnce(w, startNonce)
+    }
+
+    @Test
+    fun `CHN-07 아직 기준 시간이 지나지 않았거나, 서명 전이거나, 이미 블록에 들어간 출금은 재전송을 거부한다`() {
+        val worker = newWorker()
+        settleAll(worker)
+        val poor = request(anvil.tokenBalance(token, vault).toLong() + 500_000)
+        worker.runOnce()
+        makeStuck(poor.id)
+        assertThat(stuckRow(poor.id)!!["resendable"].asBoolean()).isFalse()
+        assertRejected(poor.id, "서명했거나 보낸 출금만")
+        assertThat(resend(Long.MAX_VALUE).statusCode.value()).isEqualTo(404)
+
+        fundVault(500_000)
+        sendWithoutMining(worker)
+        val raw = withdrawalStore.rawTransaction(poor.id)
+        assertRejected(poor.id, "10분이 지나야")
+        makeStuck(poor.id)
+        anvil.mine(1)
+        assertRejected(poor.id, "이미 블록에 들어갔습니다")
+        assertThat(withdrawalStore.rawTransaction(poor.id)).isEqualTo(raw)
+        settleAll(worker)
+        assertThat(withdrawalStore.find(poor.id)!!.status).isEqualTo(WithdrawalStatus.CONFIRMED)
+    }
+
+    @Test
+    fun `CHN-07 재전송 수수료는 상한까지만 올리고, 이전 값의 112_5퍼센트가 상한을 넘으면 거부하며 출금을 바꾸지 않는다`() {
+        fundVault(700_000)
+        val startNonce = anvil.nonce(vault)
+        val w = request(700_000)
+        val worker = newWorker()
+        sendWithoutMining(worker)
+        makeStuck(w.id)
+        val raw = withdrawalStore.rawTransaction(w.id)!!
+        val raised = WithdrawalResendService.raise(wallet.feesOf(raw).maxFeePerGas)
+        val principal = AdminPrincipal(admin.id, "resend-cap", AdminRole.OPERATOR)
+        // 네트워크 추정값이 상한보다 훨씬 비싼 상황
+        val expensive = object : ChainRpcClient by rpc {
+            override fun gasFees() = GasFees(raised * BigInteger.TEN, raised * BigInteger.valueOf(100))
+        }
+        fun service(maxFee: BigInteger) =
+            WithdrawalResendService(withdrawalStore, wallet, expensive, audit, clock, transactionManager, 10, BigDecimal(maxFee).movePointLeft(9))
+
+        assertThatThrownBy { service(raised - BigInteger.ONE).resend(w.id, principal) }.hasMessageContaining("상한")
+        assertThat(withdrawalStore.rawTransaction(w.id)).isEqualTo(raw)
+        assertThat(withdrawalStore.replacedHashes(w.id)).isEmpty()
+
+        val cap = raised + BigInteger.ONE
+        service(cap).resend(w.id, principal)
+        val fees = wallet.feesOf(withdrawalStore.rawTransaction(w.id)!!)
+        assertThat(fees.maxFeePerGas).isEqualTo(cap)
+        assertThat(fees.maxPriorityFeePerGas).isEqualTo(cap)
+        settleAll(worker)
+        assertPaidOnce(w, startNonce)
+    }
+
     // ---- 도우미 ----
+
+    /** 워커가 보낸 트랜잭션이 블록에 들어가지 않고 멤풀에 남게 한다. 블록은 [io.stablepg.support.AnvilNode.mine]으로만 만든다. */
+    private fun sendWithoutMining(worker: WithdrawalWorker) {
+        anvil.rpc("evm_setAutomine", false)
+        assertThat(worker.runOnce().sent).isEqualTo(1)
+    }
+
+    private fun makeStuck(id: Long) {
+        jdbc.update("UPDATE withdrawal SET updated_at = updated_at - INTERVAL 11 MINUTE WHERE id = ?", id)
+    }
+
+    private fun resend(id: Long) = api.post(admin.token, "/admin/v1/withdrawals/$id/resend")
+
+    private fun stuckRow(id: Long) =
+        api.read(api.get(admin.token, "/admin/v1/withdrawals?limit=200"))["items"].firstOrNull { it["id"].asLong() == id }
+
+    private fun stuckIds() = api.read(api.get(admin.token, "/admin/v1/withdrawals?limit=200"))["items"].map { it["id"].asLong() }
+
+    private fun assertRejected(id: Long, reason: String) {
+        val response = resend(id)
+        assertThat(response.statusCode.value()).isEqualTo(409)
+        assertThat(response.body).contains("INVALID_STATUS", reason)
+    }
+
+    private fun assertPaidOnce(w: WithdrawalView, nonce: Long) {
+        assertThat(anvil.nonce(vault)).isEqualTo(nonce + 1)
+        assertThat(anvil.tokenBalance(token, w.toAddress)).isEqualTo(w.amount)
+        assertThat(withdrawalTransfers(w.toAddress)).isEqualTo(1)
+        assertThat(journalCount("PAYOUT_COMPLETED", w.sourceId)).isEqualTo(1)
+        assertThat(settlementStatus(w.sourceId)).isEqualTo("PAID")
+    }
 
     /** 확정된 정산 1건과 그 지급 출금을 만든다. 정산 기준일은 가맹점마다 겹치지 않게 하루씩 늘린다. */
     private fun request(amount: Long): WithdrawalView = tx {

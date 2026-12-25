@@ -1,6 +1,8 @@
 package io.stablepg.event
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.stablepg.admin.AdminAccountService
+import io.stablepg.admin.AdminRole
 import io.stablepg.common.Ulid
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.NewMerchant
@@ -9,13 +11,17 @@ import io.stablepg.payment.PaymentService
 import io.stablepg.payment.PaymentStatus
 import io.stablepg.payment.PaymentStatusService
 import io.stablepg.payment.Actor
+import io.stablepg.support.AdminApi
 import io.stablepg.support.IntegrationTestSupport
 import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.admin.AdminClientConfig
+import org.apache.kafka.clients.admin.AlterConfigOp
+import org.apache.kafka.clients.admin.ConfigEntry
 import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.apache.kafka.clients.consumer.KafkaConsumer
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.common.config.ConfigResource
 import org.apache.kafka.common.serialization.StringDeserializer
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
@@ -26,8 +32,10 @@ import org.mockito.Mockito.doThrow
 import org.mockito.ArgumentMatchers.anyList
 import org.mockito.ArgumentMatchers.any
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.kafka.core.KafkaAdmin
 import org.springframework.kafka.core.KafkaTemplate
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
 import org.springframework.transaction.PlatformTransactionManager
@@ -45,12 +53,16 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
     @MockitoSpyBean internal lateinit var outboxStore: OutboxStore
     @Autowired lateinit var consumer: TestLedgerConsumer
     @Autowired lateinit var kafkaTemplate: KafkaTemplate<String, String>
+    @Autowired lateinit var kafkaAdmin: KafkaAdmin
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var jdbc: JdbcTemplate
     @Autowired lateinit var transactionManager: PlatformTransactionManager
     @Autowired lateinit var merchants: MerchantService
     @Autowired internal lateinit var payments: PaymentService
     @Autowired lateinit var statusService: PaymentStatusService
+
+    @Autowired lateinit var rest: TestRestTemplate
+    @Autowired lateinit var accounts: AdminAccountService
 
     private val tx by lazy { TransactionTemplate(transactionManager) }
 
@@ -169,6 +181,86 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
         // 실패 레코드와 뒤 레코드의 오프셋이 모두 커밋되어 다시 받지 않는다.
         val followingOffset = consumer.deliveriesOf(following).single().offset
         await("오프셋 커밋") { committedOffset(TopicPartition(Topics.PAYMENT, failedPartition)) == followingOffset + 1 }
+    }
+
+    @Test
+    fun `EVT-05 DLQ 토픽은 30일 보관하고, 이미 다른 값으로 만들어진 토픽도 기동할 때 맞춘다`() {
+        val dlq = Topics.ALL.map { ConfigResource(ConfigResource.Type.TOPIC, Topics.dlqOf(it)) }
+        val source = ConfigResource(ConfigResource.Type.TOPIC, Topics.PAYMENT)
+        val thirtyDays = Duration.ofDays(30).toMillis().toString()
+        AdminClient.create(mapOf(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers)).use { client ->
+            fun retention(r: ConfigResource) = client.describeConfigs(listOf(r)).all().get().getValue(r).get("retention.ms")
+            dlq.forEach { assertThat(retention(it).value()).isEqualTo(thirtyDays) }
+            assertThat(retention(source).isDefault).isTrue()
+
+            // 이 설정이 생기기 전에 만들어진 토픽처럼 되돌린 뒤 다시 초기화한다.
+            val old = AlterConfigOp(ConfigEntry("retention.ms", Duration.ofDays(7).toMillis().toString()), AlterConfigOp.OpType.SET)
+            client.incrementalAlterConfigs(mapOf(dlq.first() to listOf(old))).all().get()
+            await("보관 기간 되돌림") { retention(dlq.first()).value() != thirtyDays }
+            assertThat(kafkaAdmin.initialize()).isTrue()
+            await("보관 기간 맞춤") { retention(dlq.first()).value() == thirtyDays }
+        }
+    }
+
+    @Test
+    fun `TC-EVT-06 DLQ의 이벤트를 원인을 고친 뒤 재처리하면 같은 eventId로 다시 처리되어 반영 1회이고 목록에서 빠진다`() {
+        val api = AdminApi(rest, accounts)
+        val admin = api.newAdmin(AdminRole.OPERATOR)
+        fun listed(id: String) = api.read(api.get(admin.token, "/admin/v1/dlq?limit=200"))["items"].filter { it["eventId"].asText() == id }
+
+        val paymentKey = Ulid.next()
+        val eventId = tx.execute {
+            recorder.record(EventType.PAYMENT_CANCELED, paymentKey, mapOf("memo" to "dlq")).also { consumer.broken += it }
+        }!!
+        // 본문을 읽을 수 없는 레코드도 목록에는 나온다. 재처리할 eventId가 없다. 업무 컨슈머가 다시 실패하지 않게 DLQ에 바로 넣는다.
+        val unreadable = "not-json-" + Ulid.next()
+        kafkaTemplate.send(ProducerRecord(Topics.dlqOf(Topics.PAYMENT), paymentKey, unreadable)).get()
+        drainOutbox()
+        await("DLQ 목록에 표시", Duration.ofSeconds(90)) { listed(eventId).isNotEmpty() }
+
+        val item = listed(eventId).single()
+        assertThat(item["type"].asText()).isEqualTo("payment.canceled")
+        assertThat(item["topic"].asText()).isEqualTo(Topics.PAYMENT)
+        assertThat(item["aggregateKey"].asText()).isEqualTo(paymentKey)
+        assertThat(item["consumerGroup"].asText()).isEqualTo(TestLedgerConsumer.GROUP)
+        assertThat(item["error"].asText()).startsWith("IllegalStateException: 테스트 컨슈머가 의도적으로 실패합니다")
+        val items = api.read(api.get(admin.token, "/admin/v1/dlq?limit=200"))["items"]
+        assertThat(items.single { it["body"].asText() == unreadable }["eventId"].isNull).isTrue()
+
+        // 커서로 한 건씩 넘겨도 빠지거나 겹치지 않는다.
+        val paged = mutableListOf<String>()
+        var cursor = ""
+        do {
+            val page = api.read(api.get(admin.token, "/admin/v1/dlq?limit=1&cursor=$cursor"))
+            page["items"].forEach { paged += it["position"].asText() }
+            cursor = page["nextCursor"].asText("null")
+        } while (cursor != "null")
+        // 그 사이 다른 테스트의 컨슈머가 DLQ에 새로 보낸 레코드는 뺀다.
+        assertThat(paged).doesNotHaveDuplicates()
+        val known = items.map { it["position"].asText() }
+        assertThat(paged.filter { it in known }).containsExactlyElementsOf(known)
+
+        // 원인을 고친 뒤 재처리한다.
+        assertThat(processedCount(eventId)).isZero()
+        val before = consumer.deliveriesOf(eventId).size
+        consumer.broken -= eventId
+        val response = api.post(admin.token, "/admin/v1/dlq/$eventId/reprocess")
+        assertThat(response.statusCode.value()).isEqualTo(200)
+        assertThat(api.read(response)["topic"].asText()).isEqualTo(Topics.PAYMENT)
+
+        await("재처리 반영") { processedCount(eventId) == 1 }
+        assertThat(consumer.deliveriesOf(eventId)).hasSize(before + 1)
+        assertThat(consumer.deliveriesOf(eventId).map { it.partition }.distinct()).hasSize(1)
+        assertThat(consumer.appliedRefs[eventId]).hasSize(1)
+        assertThat(journalCount(consumer.appliedRefs.getValue(eventId))).isEqualTo(1)
+        assertThat(listed(eventId)).isEmpty()
+
+        // 이미 처리한 이벤트는 다시 재처리할 수 없다.
+        assertThat(api.post(admin.token, "/admin/v1/dlq/$eventId/reprocess").statusCode.value()).isEqualTo(404)
+        val audited = jdbc.queryForMap("SELECT target_type, target_id, after_json FROM audit_log WHERE actor_id = ? AND action = 'DLQ_REPROCESS'", admin.id)
+        assertThat(audited["target_type"]).isEqualTo("EVENT")
+        assertThat(audited["target_id"]).isEqualTo(jdbc.queryForObject("SELECT id FROM outbox_event WHERE event_id = ?", Long::class.java, eventId))
+        assertThat(audited["after_json"].toString()).contains(eventId, TestLedgerConsumer.GROUP)
     }
 
     private fun drainOutbox() {

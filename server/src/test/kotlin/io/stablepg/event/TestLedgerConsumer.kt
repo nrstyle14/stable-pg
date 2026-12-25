@@ -44,6 +44,9 @@ class TestLedgerConsumer(private val support: EventConsumerSupport, private val 
     /** eventId별로 커밋된 처리에서 남긴 분개 원인 번호. */
     val appliedRefs = ConcurrentHashMap<String, MutableList<Long>>()
 
+    /** 여기에 든 eventId는 처리에 실패한다. 빼면 원인을 고친 것과 같다(TC-EVT-06). */
+    val broken: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     private val random = SecureRandom()
 
     private val ready = CountDownLatch(1)
@@ -76,7 +79,7 @@ class TestLedgerConsumer(private val support: EventConsumerSupport, private val 
     }
 
     override fun handle(event: EventEnvelope) {
-        if (event.payload.path("fail").asBoolean(false)) {
+        if (event.payload.path("fail").asBoolean(false) || event.eventId in broken) {
             throw IllegalStateException("테스트 컨슈머가 의도적으로 실패합니다: ${event.eventId}")
         }
         val refId = random.nextLong(1, Long.MAX_VALUE)

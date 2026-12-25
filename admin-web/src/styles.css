@@ -19,6 +19,7 @@ input, select, button, textarea { font: inherit; padding: 4px 8px; }
 .pager, .buttons, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .actions { align-items: start; }
 .action { display: inline-grid; gap: 2px; margin: 0 4px 4px 0; }
+.action button { white-space: nowrap; }
 .action small { color: #57606a; }
 .error { color: #a40e26; }
 dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; margin: 0; }

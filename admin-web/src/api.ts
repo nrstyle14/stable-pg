@@ -43,6 +43,19 @@ export interface BatchResult { executionId: number; status: string; readCount: n
 export interface Merchant {
   id: number; name: string; feeRateBps: number; settlementAddress: string; apiKeyPrefix: string; webhookUrl: string | null; settlementHold: boolean
 }
+export interface StuckWithdrawal {
+  id: number; sourceType: string; sourceId: number; toAddress: string; amount: string; nonce: number | null; txHash: string | null
+  status: string; attempt: number; resendCount: number; resendable: boolean; createdAt: string; updatedAt: string
+}
+export interface DeadLetter {
+  position: string; eventId: string | null; type: string | null; topic: string; aggregateKey: string | null; consumerGroup: string | null
+  error: string | null; body: string; failedAt: string
+}
+export interface DashboardSummary {
+  days: { date: string; approvedCount: number; approvedAmount: string; refundedCount: number; refundedAmount: string }[]
+  unresolvedMismatches: { type: string; count: number }[]
+  pendingSettlementCount: number; pendingSettlementAmount: string; chainLagBlocks: number | null; secondsSinceScan: number | null
+}
 
 export interface Session { token: string; adminId: number; loginId: string; role: string }
 

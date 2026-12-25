@@ -18,6 +18,8 @@ export const SETTLEMENT_STATUS = {
 export const APPROVAL_ACTION = { REFUND: '환불', SETTLEMENT_RELEASE: '정산 보류 해제', SETTLEMENT_ADDRESS_CHANGE: '정산 지갑 변경' }
 export const APPROVAL_STATUS = { PENDING: '승인 대기', APPROVED: '승인', REJECTED: '반려' }
 export const JOBS = { settlementJob: '정산', reconciliationJob: '대사', dailyStatJob: '집계', paymentExpireJob: '결제 만료' }
+export const WITHDRAWAL_STATUS = { REQUESTED: '서명 전', SIGNED: '전송 대기', SENT: '전송됨', CONFIRMED: '확정', FAILED: '실패' }
+export const WITHDRAWAL_SOURCE = { REFUND: '환불', SETTLEMENT: '정산 지급', MISMATCH: '불일치 환불' }
 export const ROLE = { OPERATOR: '운영자', APPROVER: '승인자' }
 
 export type Labels = Record<string, string>

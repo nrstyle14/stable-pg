@@ -15,7 +15,7 @@ import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
 /** audit_log.target_type. */
-enum class AuditTarget { PAYMENT, REFUND, APPROVAL, MISMATCH, SETTLEMENT, MERCHANT, BATCH }
+enum class AuditTarget { PAYMENT, REFUND, APPROVAL, MISMATCH, SETTLEMENT, MERCHANT, BATCH, WITHDRAWAL, EVENT }
 
 data class AuditLogView(
     val id: Long,
