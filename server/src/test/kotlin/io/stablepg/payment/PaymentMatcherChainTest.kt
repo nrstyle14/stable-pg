@@ -16,6 +16,7 @@ import io.stablepg.ledger.LedgerService
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.MerchantView
 import io.stablepg.merchant.NewMerchant
+import io.stablepg.support.AnvilNode
 import io.stablepg.support.ChainTestSupport
 import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.admin.AdminClientConfig
@@ -356,7 +357,85 @@ class PaymentMatcherChainTest : ChainTestSupport() {
         assertThat(outbox("payment.approved", p.paymentKey)).isEqualTo(1)
     }
 
+    @Test
+    fun `TC-EVT-06 입금이 리오그로 사라진 뒤 재처리한 감지·확정 이벤트는 결제를 바꾸지 않는다`() {
+        val p = newPayment(25_000_000)
+        val snapshot = anvil.snapshot()
+        val tx = deposit(p, 25_000_000)
+        anvil.mine(CONFIRMATIONS)
+        catchUp()
+        val detected = hold(EventType.TRANSFER_DETECTED, p)
+        val confirmed = hold(EventType.TRANSFER_CONFIRMED, p)
+        reorgFrom(snapshot)
+        process()
+        assertThat(transferStatus(tx)).isEqualTo("ORPHANED")
+
+        listOf(detected, confirmed).forEach { republish(it, p) }
+        process()
+
+        assertThat(processed(detected) + processed(confirmed)).isEqualTo(2)
+        assertThat(history(p.id)).containsExactly("null>REQUESTED")
+        assertThat(transferPayment(tx)).isNull()
+        assertThat(journalCount("PAYMENT_APPROVED", "PAYMENT", p.id)).isZero()
+        assertThat(outbox("payment.approved", p.paymentKey)).isZero()
+        assertThat(mismatchCount(p.id)).isZero()
+    }
+
+    @Test
+    fun `TC-EVT-06 무효화됐던 입금이 다시 확정된 뒤 재처리한 무효화 이벤트는 승인된 결제를 되돌리지 않는다`() {
+        val p = newPayment(25_000_000)
+        // 리오그 뒤에도 같은 트랜잭션 해시가 나오도록 nonce와 수수료를 고정한다.
+        val fixed = mapOf(
+            "nonce" to AnvilNode.hex(anvil.nonce(anvil.funder)), "gas" to "0x30000", "maxFeePerGas" to "0x77359400", "maxPriorityFeePerGas" to "0x1",
+        )
+        val send = { anvil.transfer(token, anvil.funder, p.depositAddress, BigInteger.valueOf(25_000_000), fixed) }
+        val snapshot = anvil.snapshot()
+        val tx = send()
+        anvil.mine(CONFIRMATIONS)
+        process()
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+
+        anvil.revert(snapshot)
+        anvil.changeMiner()
+        assertThat(send()).isEqualTo(tx)
+        anvil.mine(CONFIRMATIONS + 1)
+        catchUp()
+        val orphaned = hold(EventType.TRANSFER_ORPHANED, p)
+        process()
+        assertThat(transferStatus(tx)).isEqualTo("CONFIRMED")
+
+        republish(orphaned, p)
+        process()
+
+        assertThat(processed(orphaned)).isEqualTo(1)
+        assertThat(payment(p.id)["status"]).isEqualTo("APPROVED")
+        assertThat(transferPayment(tx)).isEqualTo(p.id)
+        assertThat(journalCount("PAYMENT_REVERTED", "PAYMENT", p.id)).isZero()
+        assertThat(outbox("payment.reverted", p.paymentKey)).isZero()
+        assertThat(mismatchCount(p.id)).isZero()
+    }
+
     // ---- 도우미 ----
+
+    /** DLQ에 빠진 것처럼, 아직 발행하지 않은 이벤트를 릴레이가 보내지 않게 하고 (eventId, 본문)을 돌려준다. */
+    private fun hold(type: EventType, p: PaymentSnapshot): Pair<String, String> {
+        val row = jdbc.queryForMap(
+            "SELECT id, event_id, payload, created_at FROM outbox_event WHERE event_type = ? AND aggregate_key = ? AND published_at IS NULL",
+            type.wireName, p.depositAddress,
+        )
+        jdbc.update("UPDATE outbox_event SET published_at = UTC_TIMESTAMP(6) WHERE id = ?", row["id"])
+        val id = row["event_id"] as String
+        val at = (row["created_at"] as LocalDateTime).toInstant(ZoneOffset.UTC)
+        return id to EventEnvelope.of(id, type, at, p.depositAddress, mapper.readTree(row["payload"] as String)).toJson(mapper)
+    }
+
+    private fun republish(event: Pair<String, String>, p: PaymentSnapshot) {
+        kafkaTemplate.send(ProducerRecord(Topics.CHAIN_TRANSFER, p.depositAddress, event.second)).get()
+    }
+
+    private fun processed(event: Pair<String, String>): Int = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM processed_event WHERE consumer_group = ? AND event_id = ?", Int::class.java, PaymentMatcherConsumer.GROUP, event.first,
+    )!!
 
     private fun newPayment(amount: Long): PaymentSnapshot =
         payments.create(merchant, Ulid.next(), CreatePaymentCommand("MATCH-" + Ulid.next(), BigInteger.valueOf(amount)))

@@ -312,6 +312,7 @@ DLQ 토픽의 보관 기간은 30일이다(stablepg.event.dlq-retention-days). �
 - 컨슈머는 처리와 같은 트랜잭션에서 processed\_event에 (컨슈머 그룹, eventId)를 추가한다. 유일 제약 위반이면 이미 처리한 이벤트로 보고 건너뛴다(EVT-03).
 - 오프셋은 처리 트랜잭션 커밋 후 수동 커밋한다.
 - 처리 실패 시 1초, 5초, 30초 간격으로 3회 재시도하고, 계속 실패하면 DLQ 토픽으로 보낸다(EVT-05).
+- DLQ 재처리는 요청을 감사 로그에 먼저 커밋한 뒤 원래 토픽에 발행한다. 발행 결과를 받지 못하면 발행 여부를 알 수 없는 것으로 안내한다. 두 번 발행돼도 eventId로 한 번만 반영된다.
 - 웹훅 발송과 집계는 결제 처리 경로와 다른 컨슈머 그룹이므로, 이들이 지연되거나 실패해도 승인 처리에 영향을 주지 않는다(EVT-06).
 
 ## 8. 체인 연동 설계
@@ -342,6 +343,7 @@ DLQ 토픽의 보관 기간은 30일이다(stablepg.event.dlq-retention-days). �
 2. 그 이후 블록에서 수집한 전송을 ORPHANED로 바꾸고 transfer.orphaned를 발행한다.
 3. 커서를 일치 블록으로 되돌리고 다시 수집한다.
 4. payment-matcher는 transfer.orphaned를 받으면 입금 감지 상태의 결제를 요청 상태로 되돌린다. 이미 승인된 결제면 PAYMENT\_REVERTED 분개를 기록하고 소실 트랜잭션 불일치를 등록한 뒤 결제를 요청 상태로 되돌리고 payment.reverted를 발행한다.
+5. payment-matcher는 이벤트를 처리할 때 전송의 현재 상태를 확인하고, 이벤트가 이미 지난 상태를 가리키면 결제를 바꾸지 않고 처리 완료로 기록한다. DLQ에 있던 이벤트는 그 사이 전송 상태가 바뀐 뒤에 재처리될 수 있기 때문이다. transfer.detected는 ORPHANED면, transfer.confirmed는 CONFIRMED가 아니면, transfer.orphaned는 다시 CONFIRMED가 됐으면 건너뛴다.
 
 ### 8.3 입금 주소 파생
 

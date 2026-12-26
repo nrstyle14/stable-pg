@@ -1,6 +1,7 @@
 package io.stablepg.payment
 
 import io.stablepg.chain.scanner.ChainTransferService
+import io.stablepg.chain.scanner.TransferStatus
 import io.stablepg.common.trace.LogContext
 import io.stablepg.event.EventConsumerSupport
 import io.stablepg.event.EventEnvelope
@@ -39,6 +40,9 @@ internal data class DepositTransfer(val transferId: Long, val txHash: String, va
  * 모든 메서드는 컨슈머의 처리 트랜잭션 안에서 불린다. 결제 행을 먼저 잠가 취소·만료와 겹치지 않게 하고,
  * 상태 변경은 조건부 갱신(PaymentStatusService)으로 한다. 영향 행이 0이면 경합에서 진 것으로 보고 물러난다.
  *
+ * DLQ에서 재처리한 이벤트는 그 사이 전송 상태가 바뀐 뒤에 올 수 있다. 전송의 현재 상태와 맞지 않는 이벤트는 건너뛴다(설계 8.2의 5번).
+ * 상태를 읽은 뒤에 전송이 바뀌면 그 변경의 이벤트가 같은 파티션에서 뒤따라오므로 전송 행을 잠그지 않는다.
+ *
  * 판정은 전송 하나 단위로 한다. 같은 주소의 여러 입금을 합산하지 않는다.
  */
 @Component
@@ -71,6 +75,7 @@ internal class DepositMatcher(
     @Transactional(propagation = Propagation.MANDATORY)
     fun onDetected(t: DepositTransfer) {
         val p = lock(t.toAddress) ?: return logNoPayment(t)
+        if (isStale(t, "transfer.detected") { it == TransferStatus.DETECTED || it == TransferStatus.CONFIRMED }) return
         if (p.status != PaymentStatus.REQUESTED || t.amount != p.amount || isLate(p, t)) return
         if (transfers.hasOtherMatchedTransfer(p.id, t.transferId)) return
         if (status.changeStatus(p.id, PaymentStatus.REQUESTED, PaymentStatus.DETECTED, "입금 감지 tx=${t.txHash}", Actor.System)) {
@@ -87,6 +92,7 @@ internal class DepositMatcher(
     @Transactional(propagation = Propagation.MANDATORY)
     fun onConfirmed(t: DepositTransfer) {
         val p = lock(t.toAddress) ?: return logNoPayment(t)
+        if (isStale(t, "transfer.confirmed") { it == TransferStatus.CONFIRMED }) return
         if (transfers.paymentOf(t.transferId) == p.id) {
             if (p.status == PaymentStatus.DETECTED) approve(p, t)
             return
@@ -115,6 +121,8 @@ internal class DepositMatcher(
     @Transactional(propagation = Propagation.MANDATORY)
     fun onOrphaned(t: DepositTransfer) {
         val p = lock(t.toAddress) ?: return logNoPayment(t)
+        // 되살아났지만 아직 확정 전이면 되돌린다. 뒤따르는 transfer.confirmed가 다시 승인한다.
+        if (isStale(t, "transfer.orphaned") { it != TransferStatus.CONFIRMED }) return
         if (transfers.paymentOf(t.transferId) != p.id) {
             log.info("연결되지 않은 입금이 무효화되었습니다. 결제는 바꾸지 않습니다: transfer={} payment={}", t.transferId, p.id)
             return
@@ -185,6 +193,14 @@ internal class DepositMatcher(
      * RPC 장애로 늦게 처리한 입금도 블록 시각이 만료 전이면 제때 들어온 입금이다. 블록 시각이 없는 이전 전송은 처리 시각을 쓴다.
      */
     private fun isLate(p: Target, t: DepositTransfer) = !(transfers.blockTime(t.transferId) ?: now()).isBefore(p.expiresAt)
+
+    /** 이벤트가 전송의 현재 상태와 맞지 않으면 true. */
+    private fun isStale(t: DepositTransfer, type: String, valid: (TransferStatus?) -> Boolean): Boolean {
+        val current = transfers.statusOf(t.transferId)
+        if (valid(current)) return false
+        log.warn("전송의 현재 상태와 맞지 않는 이벤트를 건너뜁니다: type={} transfer={} current={}", type, t.transferId, current)
+        return true
+    }
 
     private fun logNoPayment(t: DepositTransfer) =
         log.warn("입금 주소에 해당하는 결제가 없습니다: transfer={} to={}", t.transferId, t.toAddress)

@@ -2,8 +2,11 @@ package io.stablepg.event
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.stablepg.admin.AdminAccountService
+import io.stablepg.admin.AdminPrincipal
 import io.stablepg.admin.AdminRole
+import io.stablepg.admin.AuditLogService
 import io.stablepg.common.Ulid
+import io.stablepg.common.error.StablePgException
 import io.stablepg.merchant.MerchantService
 import io.stablepg.merchant.NewMerchant
 import io.stablepg.payment.CreatePaymentCommand
@@ -29,14 +32,18 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.doCallRealMethod
 import org.mockito.Mockito.doThrow
+import org.mockito.Mockito.mock
 import org.mockito.ArgumentMatchers.anyList
 import org.mockito.ArgumentMatchers.any
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.kafka.core.ConsumerFactory
 import org.springframework.kafka.core.KafkaAdmin
 import org.springframework.kafka.core.KafkaTemplate
+import org.springframework.kafka.support.KafkaHeaders
+import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -44,7 +51,10 @@ import java.math.BigInteger
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
+// 끝나면 컨텍스트를 닫아 테스트 컨슈머를 멈춘다. 남겨 두면 뒤이은 체인 테스트의 이벤트마다 분개를 남겨 대사 테스트의 원장 잔액에 섞인다.
+@DirtiesContext
 @Import(TestLedgerConsumerConfig::class)
 class EventPipelineIntegrationTest : IntegrationTestSupport() {
 
@@ -63,6 +73,8 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
 
     @Autowired lateinit var rest: TestRestTemplate
     @Autowired lateinit var accounts: AdminAccountService
+    @Autowired lateinit var consumerFactory: ConsumerFactory<String, String>
+    @Autowired lateinit var audit: AuditLogService
 
     private val tx by lazy { TransactionTemplate(transactionManager) }
 
@@ -261,6 +273,28 @@ class EventPipelineIntegrationTest : IntegrationTestSupport() {
         assertThat(audited["target_type"]).isEqualTo("EVENT")
         assertThat(audited["target_id"]).isEqualTo(jdbc.queryForObject("SELECT id FROM outbox_event WHERE event_id = ?", Long::class.java, eventId))
         assertThat(audited["after_json"].toString()).contains(eventId, TestLedgerConsumer.GROUP)
+    }
+
+    @Test
+    fun `TC-EVT-06 재처리 발행의 결과를 받지 못해도 누가 무엇을 재처리했는지 감사 로그에 남는다`() {
+        val session = AdminApi(rest, accounts).newAdmin(AdminRole.OPERATOR)
+        val admin = AdminPrincipal(session.id, session.loginId, AdminRole.OPERATOR)
+        val eventId = UUID.randomUUID().toString()
+        val key = Ulid.next()
+        val body = EventEnvelope.of(eventId, EventType.PAYMENT_CANCELED, Instant.now(), key, mapper.createObjectNode()).toJson(mapper)
+        val dead = ProducerRecord(Topics.dlqOf(Topics.PAYMENT), key, body)
+        dead.headers().add(KafkaHeaders.DLT_ORIGINAL_CONSUMER_GROUP, TestLedgerConsumer.GROUP.toByteArray())
+        kafkaTemplate.send(dead).get()
+
+        @Suppress("UNCHECKED_CAST")
+        val broken = mock(KafkaTemplate::class.java) { CompletableFuture.failedFuture<Any>(org.apache.kafka.common.errors.TimeoutException("응답 없음")) }
+            as KafkaTemplate<String, String>
+        val service = DeadLetterService(consumerFactory, broken, jdbc, mapper, audit, transactionManager)
+
+        assertThatThrownBy { service.reprocess(eventId, admin) }
+            .isInstanceOf(StablePgException::class.java).hasMessageContaining("확인할 수 없습니다")
+        val after = jdbc.queryForObject("SELECT after_json FROM audit_log WHERE actor_id = ? AND action = 'DLQ_REPROCESS'", String::class.java, admin.id)
+        assertThat(after).contains(eventId, TestLedgerConsumer.GROUP)
     }
 
     private fun drainOutbox() {

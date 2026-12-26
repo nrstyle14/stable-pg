@@ -18,6 +18,9 @@ data class ConfirmedTransfer(val transferId: Long, val toAddress: String, val am
  * 불일치로 처리한 입금은 연결하지 않고 불일치 행(chain_transfer_id)으로 추적한다.
  */
 interface ChainTransferService {
+    /** 전송의 현재 상태. 없으면 null. */
+    fun statusOf(transferId: Long): TransferStatus?
+
     /** 전송에 연결된 결제 ID. 없으면 null. */
     fun paymentOf(transferId: Long): Long?
 
@@ -48,6 +51,10 @@ interface ChainTransferService {
 
 @Service
 internal class JdbcChainTransferService(private val jdbc: JdbcTemplate) : ChainTransferService {
+
+    override fun statusOf(transferId: Long): TransferStatus? = jdbc.query(
+        "SELECT status FROM chain_transfer WHERE id = ?", { rs, _ -> TransferStatus.valueOf(rs.getString(1)) }, transferId,
+    ).firstOrNull()
 
     override fun paymentIdsByTxHash(txHash: String): List<Long> = jdbc.queryForList(
         "SELECT DISTINCT payment_id FROM chain_transfer WHERE tx_hash = ? AND payment_id IS NOT NULL", Long::class.java, txHash.lowercase(),

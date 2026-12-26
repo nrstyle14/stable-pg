@@ -74,14 +74,8 @@ internal class DeadLetterService(
         val targets = pending().filter { it.eventId == eventId }
         val letter = targets.firstOrNull() ?: throw AdminPaging.notFound("DLQ에 처리하지 못한 이벤트가 없습니다. 이미 재처리됐는지 목록을 새로 읽으세요.")
         val groups = targets.mapNotNull { it.consumerGroup }.distinct()
-        try {
-            kafka.send(ProducerRecord(letter.topic, letter.key, letter.value)).get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (e: Exception) {
-            log.warn("DLQ 이벤트 재발행 실패: eventId={} topic={} cause={}", eventId, letter.topic, e.toString())
-            throw StablePgException(ErrorCode.INTERNAL_ERROR, "이벤트를 다시 발행하지 못했습니다. 목록을 새로 읽고 다시 시도하세요.")
-        }
-        log.info("운영자가 DLQ 이벤트를 다시 발행했습니다: eventId={} topic={} groups={}", eventId, letter.topic, groups)
-        // 발행은 트랜잭션 밖에서 하므로 감사 로그는 발행한 뒤에 남긴다. target_id는 숫자라 outbox 행 ID를 쓰고, 정리된 행이면 0이다.
+        // 발행은 트랜잭션 밖에서 하므로 요청을 먼저 커밋한다. 발행 뒤에 남기면 그 사이 실패했을 때 기록 없이 재처리된다.
+        // target_id는 숫자라 outbox 행 ID를 쓰고, 정리된 행이면 0이다.
         val outboxId = jdbc.queryForList("SELECT id FROM outbox_event WHERE event_id = ?", Long::class.java, eventId).firstOrNull() ?: 0L
         tx.executeWithoutResult {
             audit.record(
@@ -89,6 +83,14 @@ internal class DeadLetterService(
                 mapOf("eventId" to eventId, "type" to letter.type, "topic" to letter.topic, "consumerGroups" to groups),
             )
         }
+        try {
+            kafka.send(ProducerRecord(letter.topic, letter.key, letter.value)).get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            // 응답을 받지 못했을 뿐 발행됐을 수 있다. 다시 발행해도 eventId로 한 번만 반영된다.
+            log.warn("DLQ 이벤트 재발행 결과를 확인하지 못했습니다: admin={} eventId={} topic={} cause={}", admin.id, eventId, letter.topic, e.toString())
+            throw StablePgException(ErrorCode.INTERNAL_ERROR, "이벤트가 다시 발행됐는지 확인할 수 없습니다. 잠시 뒤 목록을 새로 읽고, 남아 있으면 다시 시도하세요.")
+        }
+        log.info("운영자가 DLQ 이벤트를 다시 발행했습니다: admin={} eventId={} topic={} groups={}", admin.id, eventId, letter.topic, groups)
         return AdminDlqReprocessed(eventId, letter.topic, groups)
     }
 
