@@ -1,0 +1,83 @@
+# API 포트만 연다. 관리 포트(8081, 상태 확인과 지표)는 인증이 없으므로 Service에 넣지 않는다.
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+spec:
+  selector: {app: app}
+  ports:
+    - port: 8080
+---
+# 스캐너와 워커가 중복 실행되지 않도록 복제 수는 1이다. 늘리지 않는다.
+# Deployment는 파드를 지우면 이전 파드가 끝나기 전에 새 파드를 띄운다. StatefulSet은 이전 파드가 끝난 뒤에만 띄운다.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: app
+spec:
+  serviceName: app
+  replicas: 1
+  selector:
+    matchLabels: {app: app}
+  template:
+    metadata:
+      labels: {app: app}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # Kafka 없이 뜨면 토픽을 만들지 못한 채 기동하므로 둘 다 준비될 때까지 기다린다.
+        - name: wait
+          image: stablepg-app:local
+          imagePullPolicy: IfNotPresent
+          command:
+            - bash
+            - -c
+            - for t in mysql/3306 kafka/9092; do until timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>/dev/null; do sleep 1; done; done
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: &resources
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {memory: 2Gi}
+      containers:
+        - name: app
+          image: stablepg-app:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: stablepg-config}
+            - secretRef: {name: stablepg-secret}
+          env:
+            # 시드 명령(seed-*.sh)이 같은 파드에서 JVM을 하나 더 띄울 여유를 남긴다.
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=50"}
+          ports:
+            - containerPort: 8080
+            - containerPort: 8081
+          securityContext: *restricted
+          # DB나 Kafka가 끊겨도 파드를 다시 띄우지 않는다. 두 확인에는 외부 의존이 들어 있지 않다.
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8081}
+            periodSeconds: 3
+            failureThreshold: 80
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8081}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: 8081}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources: *resources
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}

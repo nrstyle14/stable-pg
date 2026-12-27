@@ -1,0 +1,12 @@
+# 애플리케이션, 백오피스 화면, MySQL, Kafka와 네트워크 정책. 설정과 비밀값은 들어 있지 않다.
+# ConfigMap stablepg-config와 Secret stablepg-secret은 configure.sh가 .env에서 만든다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: stablepg
+resources:
+  - namespace.yaml
+  - mysql.yaml
+  - kafka.yaml
+  - app.yaml
+  - admin-web.yaml
+  - network-policy.yaml

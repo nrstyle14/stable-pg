@@ -1,0 +1,75 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+spec:
+  selector: {app: mysql}
+  ports:
+    - port: 3306
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels: {app: mysql}
+  template:
+    metadata:
+      labels: {app: mysql}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          args:
+            - --default-time-zone=+00:00
+            # docker-compose.yml과 같은 값(docs/performance.md).
+            - --innodb-buffer-pool-size=1G
+          env:
+            - name: MYSQL_DATABASE
+              value: stablepg
+            - name: MYSQL_RANDOM_ROOT_PASSWORD
+              value: "yes"
+            # 계정은 볼륨이 비어 있는 첫 기동에만 만들어진다. 나중에 Secret만 바꾸면 DB의 비밀번호는 바뀌지 않는다.
+            - name: MYSQL_USER
+              valueFrom: {secretKeyRef: {name: stablepg-secret, key: DB_USER}}
+            - name: MYSQL_PASSWORD
+              valueFrom: {secretKeyRef: {name: stablepg-secret, key: DB_PASSWORD}}
+          ports:
+            - containerPort: 3306
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          # 첫 기동의 초기화용 임시 서버는 TCP를 열지 않으므로 127.0.0.1로 확인한다.
+          startupProbe: &ping
+            exec:
+              command: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" mysqladmin ping -h 127.0.0.1 -u"$MYSQL_USER" --silent']
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            <<: *ping
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 250m, memory: 1536Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/mysql}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 10Gi}

@@ -1,0 +1,128 @@
+# 네트워크 정책을 지원하는 CNI에서만 적용된다(kind의 기본 CNI는 지원한다).
+# 모두 막고, 필요한 연결만 연다. 클러스터 밖에 공개할 때는 Ingress 컨트롤러에서 들어오는 연결을 따로 열어야 한다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dns
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app, operator: In, values: [app, admin-web, kafka]}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app
+spec:
+  podSelector:
+    matchLabels: {app: app}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # 관리 포트(8081)는 열지 않는다. 지표를 모으려면 수집기 파드에서 오는 연결만 따로 연다.
+    - from:
+        - podSelector:
+            matchLabels: {app: admin-web}
+      ports:
+        - port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: mysql}
+      ports:
+        - port: 3306
+    - to:
+        - podSelector:
+            matchLabels: {app: kafka}
+      ports:
+        - port: 9092
+    # RPC와 웹훅은 공인 IPv4로만 나간다. 웹훅 주소 검사(WebhookUrlPolicy)와 연결 사이에 DNS 응답이 내부 주소로 바뀌어도 여기서 막힌다.
+    # 막는 대역은 WebhookUrlPolicy의 IPv4 목록과 같다. IPv6는 열지 않았다.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
+        - {port: 1, endPort: 65535, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: admin-web
+spec:
+  podSelector:
+    matchLabels: {app: admin-web}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: app}
+      ports:
+        - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql
+spec:
+  podSelector:
+    matchLabels: {app: mysql}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: app}
+      ports:
+        - port: 3306
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka
+spec:
+  podSelector:
+    matchLabels: {app: kafka}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: app}
+        - podSelector:
+            matchLabels: {app: kafka}
+      ports:
+        - port: 9092
+  # 브로커가 알려 주는 주소는 kafka:9092다. 파드 안에서 관리 명령을 쓰려면 자기 Service로 다시 붙을 수 있어야 한다.
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: kafka}
+      ports:
+        - port: 9092

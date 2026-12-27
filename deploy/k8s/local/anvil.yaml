@@ -1,0 +1,68 @@
+# 1초마다 블록을 만든다. 상태를 저장하지 않으므로 파드가 다시 뜨면 체인이 처음부터 시작한다.
+apiVersion: v1
+kind: Service
+metadata:
+  name: anvil
+spec:
+  selector: {app: anvil}
+  ports:
+    - port: 8545
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: anvil
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: anvil}
+  template:
+    metadata:
+      labels: {app: anvil}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: anvil
+          image: ghcr.io/foundry-rs/foundry:v1.7.1
+          # --quiet: 기동 로그에 나오는 개발용 계정 키를 남기지 않는다.
+          command: [anvil, --host, 0.0.0.0, --block-time, "1", --quiet]
+          ports:
+            - containerPort: 8545
+          readinessProbe:
+            tcpSocket: {port: 8545}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+# anvil은 클러스터 안(내부 주소)에 있으므로 base의 외부 전송 규칙으로는 붙을 수 없다. 이 파드로 가는 연결만 연다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: anvil
+spec:
+  podSelector:
+    matchLabels: {app: anvil}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: app}
+      ports:
+        - port: 8545
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-to-anvil
+spec:
+  podSelector:
+    matchLabels: {app: app}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: anvil}
+      ports:
+        - port: 8545

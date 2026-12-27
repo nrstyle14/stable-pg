@@ -1,0 +1,6 @@
+# 로컬 검증용 클러스터. 노드 이미지는 kind 0.33.0이 제공하는 Kubernetes 1.36.4다.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.36.4

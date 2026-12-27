@@ -1,0 +1,50 @@
+# 백오피스 화면. 정적 파일을 주고 /admin/v1만 app으로 넘긴다(admin-web/nginx.conf).
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin-web
+spec:
+  selector: {app: admin-web}
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: admin-web}
+  template:
+    metadata:
+      labels: {app: admin-web}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: admin-web
+          image: stablepg-admin-web:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /, port: 8080}
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
