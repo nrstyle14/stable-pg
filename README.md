@@ -17,6 +17,7 @@
 | [DB 설계](docs/03-database.md) | 23개 테이블의 ERD와 DDL, 관계 정의, 인덱스 설계 근거 | 15분 |
 | [QA 문서](docs/04-qa.md) | 요구사항에 연결된 테스트 케이스 118건과 인수 테스트 | 10분 |
 | [성능 측정 결과](docs/performance.md) | API 부하, 정산 100만 건, 결제 1,000만 건 조회의 측정값과 튜닝 기록 | 10분 |
+| [Kubernetes 배포](docs/k8s.md) | 매니페스트 구성과 이유, 로컬 클러스터 종단 확인 절차 | 5분 |
 | [개발 진행 방식](docs/process/work-packages.md) | 작업 단위 25개와 단위별 완료 조건 | 5분 |
 
 ## 아키텍처
@@ -104,7 +105,7 @@ sequenceDiagram
 | 체인 | GIWA Sepolia (체인 ID 91342), EIP-7702, Solidity |
 | 백오피스 | React, TypeScript |
 | 테스트 | JUnit 5, Testcontainers, 로컬 EVM 노드 |
-| 실행 | Docker Compose |
+| 실행 | Docker Compose, Kubernetes(kind) |
 
 ## 실행 방법
 
